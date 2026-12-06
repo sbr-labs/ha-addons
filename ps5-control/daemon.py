@@ -212,10 +212,17 @@ class PS5Controller:
         return None
 
     async def refresh_media_info(self) -> None:
-        """Look up PS Store cover art for the currently running app/game."""
+        """Look up PS Store cover art for the currently running app/game.
+
+        Safe without a Remote Play session: uses DDP / PSN title metadata
+        only and never calls ensure_session / create_session (so HDMI
+        DualSense play and external Chiaki sessions are not interrupted).
+        """
         app = self.app_name
         title = self.app_id
         if not app or not title:
+            # Allow a later title change to refetch after home-screen idle.
+            self._last_media_title = None
             return
         # Only refetch when the title changes
         if getattr(self, "_last_media_title", None) == title:
@@ -247,15 +254,28 @@ class PS5Controller:
                 pass
 
             log.info("Creating Remote Play session...")
-            sess = self.device.create_session(
-                user=self.user, profiles=self.profiles,
-                resolution="360p", fps="low", quality="very_low", codec="h264",
-            )
+            try:
+                sess = await asyncio.wait_for(asyncio.to_thread(
+                    self.device.create_session,
+                    user=self.user, profiles=self.profiles,
+                    resolution="360p", fps="low", quality="very_low", codec="h264",
+                ), timeout=15)
+            except asyncio.TimeoutError:
+                log.error("create_session timed out after 15s")
+                return False
             if sess is None:
                 log.error("Failed to create session")
                 return False
 
-            ok = await self.device.connect()
+            try:
+                ok = await asyncio.wait_for(self.device.connect(), timeout=15)
+            except asyncio.TimeoutError:
+                log.error("device.connect timed out after 15s")
+                try:
+                    self.device.disconnect()
+                except Exception:
+                    pass
+                return False
             if not ok:
                 log.error("Failed to connect")
                 return False
@@ -317,9 +337,18 @@ class PS5Controller:
 
     async def _post_wakeup_warmup(self) -> None:
         try:
+            # If console was already on (e.g. DualSense gameplay), do NOT
+            # call ensure_session here — create_session can block the lock
+            # while another RP client is connected, deadlocking /button.
+            self.refresh_status()
+            if self.is_on:
+                log.info("post-wakeup: PS5 already on — skip session pre-warm")
+                return
             woke = await self.device.async_wait_for_wakeup(timeout=60)
             if woke:
-                await self.ensure_session()
+                ok = await self.ensure_session()
+                if not ok:
+                    log.warning("post-wakeup: ensure_session failed")
             else:
                 log.warning("PS5 did not wake within 60s")
         except Exception:
@@ -610,8 +639,10 @@ async def psn_presence_loop(controller: "PS5Controller", psn: "PsnPresence") -> 
 async def keepalive_loop(controller: "PS5Controller") -> None:
     """Background task that:
     - Refreshes DDP status (so /state is fresh and app sensor updates)
-    - Fetches PS Store cover art when the running app changes
-    - Tears down session if PS5 has entered rest mode
+    - Fetches PS Store cover art when the running app changes, whether or
+      not a Remote Play control session is open (HDMI DualSense TV play,
+      Chiaki / other RP clients, and UCR3 sessions all share this path)
+    - Tears down *our* session if PS5 has entered rest mode
     NEVER auto-establishes a session — that's the user's job (button press
     or wake), so we don't interrupt a DualSense gameplay session.
     """
@@ -621,13 +652,16 @@ async def keepalive_loop(controller: "PS5Controller") -> None:
             paused = now < controller._pause_until
             controller.refresh_status()
             if controller.is_on:
-                if controller.has_session:
-                    await controller.refresh_media_info()
+                # Do NOT require has_session. Title metadata comes from DDP
+                # (pre-fw13) and/or PSN presence (fw13+); cover fetch is
+                # store/catalog lookup only — never create_session here.
+                await controller.refresh_media_info()
             else:
                 # PS5 went to rest — drop the session if any
                 if controller.has_session and not paused:
                     log.info("keepalive: PS5 in rest mode — closing session")
                     await controller.disconnect()
+                controller._last_media_title = None
         except Exception:
             log.exception("keepalive error")
         await asyncio.sleep(KEEPALIVE_S)
