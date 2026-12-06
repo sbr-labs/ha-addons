@@ -5,6 +5,17 @@ Versions track the `ps5-control` add-on (the only add-on in the repo right
 now). Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.8] - 2026-12-06
+
+### Fixed
+- **UCR3 / media cover art during HDMI DualSense (no RP session).**
+  `keepalive_loop` previously called `refresh_media_info()` only when
+  `controller.has_session` was true, so `/state` kept `home_image` while
+  a game was on the TV over HDMI (or while Chiaki held the RP session
+  and this daemon had none). Cover art now refreshes whenever the PS5
+  is on and a title id/name is known from DDP and/or PSN presence.
+  Still never auto-creates a Remote Play session.
+
 ## [0.5.7] - 2026-05-11
 
 ### Fixed
