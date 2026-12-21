@@ -136,7 +136,8 @@ The saved tokens at `/data/psn_tokens.json` take over from there. Your npsso nev
 
 ### Notes
 
-- **Wrong-account npsso**: if the log shows `PSN tokens are for a DIFFERENT account than Remote Play pairing` (or Sony reports no title while the PS5 is on), paste an npsso from the account on the console, Save, Restart. A pasted npsso replaces saved tokens. Clear the field after the log shows tokens persisted.
+- **Wrong-account npsso**: if the log shows `PSN tokens are for a DIFFERENT account than Remote Play pairing`, paste an npsso from the account on the console, Save, Restart. A pasted npsso replaces saved tokens. Clear the field after the log shows tokens persist.
+- **Tokens match but still no cover**: if the log shows tokens match pairing and Sony still reports offline/no title while the PS5 is on, check PS5 **Settings → Users and Accounts → Privacy** (turn off Appear Offline; allow game activity), then launch a game — the home screen alone has no title art.
 - **Streaming apps** (Netflix, Sky Go, etc.): PSN sometimes reports them, sometimes returns blank — Sony's behaviour is less consistent for streaming than for games. If `app` stays empty in `/state` while you're in a streaming app, that's Sony, not the add-on.
 - **Privacy**: nothing leaves your network. The add-on talks directly to Sony's APIs; no third-party servers involved.
 - **Re-auth**: if the daemon is offline for ~2 months and tokens expire, paste a fresh npsso into the field again and Save+Restart. One re-auth at most every couple of months of complete inactivity.

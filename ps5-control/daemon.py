@@ -767,14 +767,15 @@ async def psn_presence_loop(controller: "PS5Controller", psn: "PsnPresence") -> 
                 and controller.is_on
                 and not empty_hint_logged
             ):
-                # First empty result while the console is on: call out the
-                # usual cause (npsso for a different PSN account).
+                # Accounts can match and Sony still return nothing — usually
+                # Appear Offline / game activity privacy, or nothing launched.
                 log.warning(
-                    "psn_presence: Sony reports no title for this PSN account "
-                    "while the PS5 is on. Cover art stays on the home image. "
-                    "Paste an npsso from the same account signed into the PS5 "
-                    "(the Remote Play pairing account), Save, Restart, then "
-                    "clear the field after tokens save."
+                    "psn_presence: Sony reports this PSN account offline / no "
+                    "title while the PS5 is on. Cover art stays on the home "
+                    "image. On the PS5 check: Settings → Users and Accounts → "
+                    "Privacy → (not Appear Offline) and that game activity is "
+                    "shared with yourself/friends; then open a game (not just "
+                    "the home screen)."
                 )
                 empty_hint_logged = True
             if title:
@@ -886,6 +887,10 @@ async def amain() -> None:
                     "and cover art will stay on the home image. Paste an npsso "
                     "from the same PSN account signed into the PS5, Save, "
                     "Restart, then clear the field after tokens save."
+                )
+            elif paired and token_acct and paired == token_acct:
+                log.info(
+                    "psn_presence: PSN tokens match Remote Play pairing account"
                 )
             presence_task = asyncio.create_task(psn_presence_loop(controller, psn))
             log.info("psn_presence: enabled (poll every %ss)", PSN_PRESENCE_POLL_S)
