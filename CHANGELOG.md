@@ -5,6 +5,18 @@ Versions track the `ps5-control` add-on (the only add-on in the repo right
 now). Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.9] - 2026-12-21
+
+### Fixed
+- **Cover art stayed on the default home image when PSN tokens belonged to
+  a different account than Remote Play pairing.** The daemon now warns on
+  startup if those accounts differ, prefers a freshly pasted npsso over
+  saved tokens (so a correct paste replaces the wrong account), and logs
+  a clear hint when Sony reports no title while the PS5 is on.
+- `/state` no longer publishes `http://127.0.0.1:...` image URLs. Loopback
+  Host headers are rewritten to the box's LAN IP (or `DAEMON_PUBLIC_HOST`)
+  so the Remote 3 can fetch `/cover` and `/home_image` from the LAN.
+
 ## [0.5.8] - 2026-12-21
 
 ### Fixed

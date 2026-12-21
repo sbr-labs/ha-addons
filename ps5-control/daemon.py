@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import signal
+import socket
 from typing import Optional
 from urllib.parse import quote, urlparse
 
@@ -34,7 +35,7 @@ from aiohttp import web
 from pyremoteplay import RPDevice
 from pyremoteplay.profile import Profiles
 
-from psn_presence import PsnPresence
+from psn_presence import PsnPresence, decimal_account_id
 
 # ---------- Config from env ----------
 
@@ -105,6 +106,9 @@ COVER_HOSTS = frozenset({
     "gs2.ww.prod.dl.playstation.net",
 })
 COVER_MAX_BYTES = 4 * 1024 * 1024
+# Hostnames that must never appear in image_url — the Remote 3 fetches that
+# URL itself from the LAN and cannot reach the HA box's loopback.
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "0.0.0.0", "::1"})
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO"),
@@ -495,6 +499,39 @@ def local_cover_url(host_hdr: str, title: str) -> str:
     return f"http://{host_hdr}/cover?title={quote(title, safe='')}"
 
 
+def detect_lan_ipv4() -> Optional[str]:
+    """Best-effort primary LAN IPv4 for host-network add-ons."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            ip = sock.getsockname()[0]
+        if ip and ip.split(".", 1)[0] != "127":
+            return ip
+    except Exception:
+        pass
+    return None
+
+
+def public_http_host(req: web.Request) -> str:
+    """Host:port for image URLs the Remote 3 will fetch from the LAN.
+
+    Prefer an explicit DAEMON_PUBLIC_HOST, then a non-loopback request Host,
+    then the box's LAN IPv4. Never publish 127.0.0.1 — that is unreachable
+    from the Remote even when /state itself was polled via localhost.
+    """
+    explicit = os.environ.get("DAEMON_PUBLIC_HOST", "").strip()
+    if explicit:
+        return explicit if ":" in explicit else f"{explicit}:{LISTEN_PORT}"
+    host_hdr = (req.headers.get("Host") or "").strip()
+    hostname = host_hdr.split(":", 1)[0].strip("[]").lower() if host_hdr else ""
+    if host_hdr and hostname not in LOOPBACK_HOSTS:
+        return host_hdr
+    lan = detect_lan_ipv4()
+    if lan:
+        return f"{lan}:{LISTEN_PORT}"
+    return host_hdr or f"127.0.0.1:{LISTEN_PORT}"
+
+
 # ---------- HTTP API ----------
 
 VALID_BUTTONS = {
@@ -569,7 +606,7 @@ def make_app(controller: PS5Controller) -> web.Application:
 
     async def handle_state(req: web.Request) -> web.Response:
         controller.refresh_status()
-        host_hdr = req.headers.get("Host", f"{LISTEN_HOST}:{LISTEN_PORT}")
+        host_hdr = public_http_host(req)
         image = ""
         title = controller.app_id or ""
         if title and await controller.ensure_cover():
@@ -710,6 +747,7 @@ async def psn_presence_loop(controller: "PS5Controller", psn: "PsnPresence") -> 
     cover art catches up quickly while the user is interacting. Otherwise
     we fall back to the slower idle cadence to spare Sony's API."""
     last_title: Optional[str] = None
+    empty_hint_logged = False
     while True:
         try:
             result = await psn.fetch_presence()
@@ -718,10 +756,26 @@ async def psn_presence_loop(controller: "PS5Controller", psn: "PsnPresence") -> 
             if title != last_title:
                 if title:
                     log.info("psn_presence: current title changed")
+                    empty_hint_logged = False
                 else:
                     log.info("psn_presence: nothing playing")
                     controller.clear_media_info()
                 last_title = title
+            elif (
+                not title
+                and controller.is_on
+                and not empty_hint_logged
+            ):
+                # First empty result while the console is on: call out the
+                # usual cause (npsso for a different PSN account).
+                log.warning(
+                    "psn_presence: Sony reports no title for this PSN account "
+                    "while the PS5 is on. Cover art stays on the home image. "
+                    "Paste an npsso from the same account signed into the PS5 "
+                    "(the Remote Play pairing account), Save, Restart, then "
+                    "clear the field after tokens save."
+                )
+                empty_hint_logged = True
             if title:
                 await controller.ensure_cover()
         except Exception:
@@ -815,6 +869,23 @@ async def amain() -> None:
     if PSN_NPSSO_TOKEN or os.path.exists(PSN_TOKENS_PATH):
         psn = PsnPresence(token_path=PSN_TOKENS_PATH)
         if await psn.start(npsso=PSN_NPSSO_TOKEN or None):
+            # Resolve / cache the decimal account id, then compare with the
+            # Remote Play pairing account — a mismatch leaves presence empty.
+            try:
+                token = await psn._ensure_access_token()
+                await psn._ensure_account_id(token)
+            except Exception as exc:
+                log.warning("psn_presence: could not resolve account id: %s", exc)
+            paired = decimal_account_id(str(profiles[user].get("id") or ""))
+            token_acct = decimal_account_id(psn.account_id)
+            if paired and token_acct and paired != token_acct:
+                log.warning(
+                    "psn_presence: PSN tokens are for a DIFFERENT account than "
+                    "Remote Play pairing. Sony will report that account offline "
+                    "and cover art will stay on the home image. Paste an npsso "
+                    "from the same PSN account signed into the PS5, Save, "
+                    "Restart, then clear the field after tokens save."
+                )
             presence_task = asyncio.create_task(psn_presence_loop(controller, psn))
             log.info("psn_presence: enabled (poll every %ss)", PSN_PRESENCE_POLL_S)
         else:

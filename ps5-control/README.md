@@ -85,7 +85,7 @@ This works because Sony's PSN servers know what you're playing (same data the of
 
 ### Step 1 — Get your PSN cookie
 
-1. Open https://www.playstation.com in any browser and sign in to your PSN account.
+1. Open https://www.playstation.com in any browser and sign in to the **same PSN account that is signed into the PS5** (the one used for Remote Play pairing). A different account leaves the widget on the default home image forever.
 2. In the **same browser tab**, visit https://ca.account.sony.com/api/v1/ssocookie. You'll see something like:
    ```
    {"npsso":"<a very long string>"}
@@ -125,6 +125,7 @@ The saved tokens at `/data/psn_tokens.json` take over from there. Your npsso nev
 
 ### Notes
 
+- **Wrong-account npsso**: if the log shows `PSN tokens are for a DIFFERENT account than Remote Play pairing` (or Sony reports no title while the PS5 is on), paste an npsso from the account on the console, Save, Restart. A pasted npsso replaces saved tokens. Clear the field after the log shows tokens persisted.
 - **Streaming apps** (Netflix, Sky Go, etc.): PSN sometimes reports them, sometimes returns blank — Sony's behaviour is less consistent for streaming than for games. If `app` stays empty in `/state` while you're in a streaming app, that's Sony, not the add-on.
 - **Privacy**: nothing leaves your network. The add-on talks directly to Sony's APIs; no third-party servers involved.
 - **Re-auth**: if the daemon is offline for ~2 months and tokens expire, paste a fresh npsso into the field again and Save+Restart. One re-auth at most every couple of months of complete inactivity.
