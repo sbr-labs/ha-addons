@@ -79,10 +79,11 @@ KEEPALIVE_S = int(os.environ.get("KEEPALIVE", "30"))
 
 # PSN presence — fills in the running-app metadata that Sony stripped from
 # the PS5's DDP broadcast in firmware 13.x. When PSN_NPSSO_TOKEN is set
-# (one-time paste from https://ca.account.sony.com/api/v1/ssocookie, signed
-# in), the daemon queries Sony's PSN REST API every PSN_PRESENCE_POLL_S to
-# get the currently-playing title + cover art. Tokens persisted under
-# /data/psn_tokens.json so the user only pastes the npsso once.
+# (one-time paste after signing in at store.playstation.com, then opening
+# https://ca.account.sony.com/api/v1/ssocookie), the daemon queries Sony's
+# PSN REST API every PSN_PRESENCE_POLL_S to get the currently-playing title
+# + cover art. Tokens persisted under /data/psn_tokens.json so the user
+# only pastes the npsso once.
 PSN_NPSSO_TOKEN = os.environ.get("PSN_NPSSO_TOKEN", "").strip()
 # Idle poll cadence (no recent button activity). 15s is well under Sony's
 # rate limit and catches game switches within ~half a minute.

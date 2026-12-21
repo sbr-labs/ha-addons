@@ -85,18 +85,29 @@ This works because Sony's PSN servers know what you're playing (same data the of
 
 ### Step 1 — Get your PSN cookie
 
-1. Open https://www.playstation.com in any browser and sign in to the **same PSN account that is signed into the PS5** (the one used for Remote Play pairing). A different account leaves the widget on the default home image forever.
-2. In the **same browser tab**, visit https://ca.account.sony.com/api/v1/ssocookie. You'll see something like:
+Use a normal desktop browser (Chrome / Firefox / Edge). Sign in as the **same PSN account that is signed into the PS5** (the Remote Play pairing account). A different account leaves the widget on the default home image forever.
+
+1. Open https://store.playstation.com and **sign out**, then **sign in** again (a stale session is the usual cause of Sony's `invalid_grant` / "Invalid login" JSON).
+2. Keep that tab open. In a **new tab of the same browser**, open:
+   https://ca.account.sony.com/api/v1/ssocookie
+3. You should see raw JSON like:
    ```
-   {"npsso":"<a very long string>"}
+   {"npsso":"<64-character string>"}
    ```
-3. **Copy just the long string** between the quotes (not the curly braces, not the word `npsso`).
+4. **Copy only the long value** between the quotes — not `{`, not `"npsso"`, not the quotes themselves.
+5. Paste it into the add-on **immediately** (Step 2). Don't leave it on the clipboard for ages.
+
+If step 2 shows `{"error":"invalid_grant","error_description":"Invalid login","error_code":20}` instead of an `npsso`:
+
+- You are not signed in on that browser session. Go back to the store tab, sign out, sign in again (complete 2FA if asked), then hard-refresh the ssocookie tab (`Ctrl+Shift+R` / `Cmd+Shift+R`).
+- Or start a private/incognito window, sign in at https://store.playstation.com, then open the ssocookie URL there.
+- Do **not** open the ssocookie URL in a different browser or device than the one you just signed in on.
 
 ### Step 2 — Paste it into the add-on
 
 1. In Home Assistant: **Settings → Add-ons → PS5 Control → Configuration** tab.
 2. Find the field labelled **"PSN npsso cookie (optional — for game cover art on the widget)"**.
-3. Paste the string from Step 1.
+3. Paste the string from Step 1 (value only).
 4. Click **Save** at the bottom of the page.
 5. Click the **Restart** button at the top.
 

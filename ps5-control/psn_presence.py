@@ -180,8 +180,9 @@ class PsnPresence:
             return True
         log.warning(
             "psn: no saved tokens at %s and no npsso provided — presence "
-            "disabled. Get an npsso from https://ca.account.sony.com/api/v1/"
-            "ssocookie (signed in) and paste it into the addon config to enable.",
+            "disabled. Sign in at store.playstation.com, open "
+            "https://ca.account.sony.com/api/v1/ssocookie, paste the npsso "
+            "value into the addon config to enable.",
             self.token_path,
         )
         return False
@@ -273,8 +274,9 @@ class PsnPresence:
                 if not code:
                     raise PsnPresenceError(
                         f"npsso → code exchange failed: status={resp.status} "
-                        f"location={loc!r}. Most common cause: npsso expired "
-                        "(re-fetch from https://ca.account.sony.com/api/v1/ssocookie)."
+                        f"location={loc!r}. Most common cause: npsso expired or "
+                        "wrong account — sign out/in at store.playstation.com, "
+                        "then re-fetch https://ca.account.sony.com/api/v1/ssocookie."
                     )
             # Step 2: code → tokens
             await self._exchange_code(sess, code)
