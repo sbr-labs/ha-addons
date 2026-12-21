@@ -140,19 +140,25 @@ fi
 export PSN_TOKENS_PATH="/data/psn_tokens.json"
 
 # Home-screen / fallback image priority:
-#  1. user-supplied home_image_url in add-on options (any external URL)
-#  2. bundled PNG inside the container, served from the daemon's
-#     own /home_image endpoint (default — works without internet,
-#     reliably renders on the UC Remote 3 which expects raster art)
+#  1. user-supplied home_image_url in add-on options (any external URL
+#     the Remote 3 fetches itself — must be a direct .png/.jpg link)
+#  2. optional local override at /data/home_image.png (HAOS-only; not
+#     shipped in the image — drop a PNG there for a personal logo)
+#  3. bundled PNG inside the container, served from /home_image
 if [[ -n "$HOME_IMAGE_URL" ]]; then
   export HOME_IMAGE_URL
   echo "==> Using home_image_url from add-on options: $HOME_IMAGE_URL"
 else
   export HOME_IMAGE_URL=""
-  echo "==> Using bundled PNG home image (served from /home_image)."
 fi
-# Bundled PNG file path the daemon serves at /home_image when
-# HOME_IMAGE_URL is empty.
-export HOME_IMAGE_FILE=/app/default-home-image.png
+if [[ -f /data/home_image.png ]]; then
+  export HOME_IMAGE_FILE=/data/home_image.png
+  echo "==> Using local /data/home_image.png for /home_image."
+else
+  export HOME_IMAGE_FILE=/app/default-home-image.png
+  if [[ -z "$HOME_IMAGE_URL" ]]; then
+    echo "==> Using bundled PNG home image (served from /home_image)."
+  fi
+fi
 
 exec python /app/daemon.py
