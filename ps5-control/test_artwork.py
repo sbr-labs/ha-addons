@@ -223,27 +223,13 @@ async def test_stale_presence_cache_expires(tmp_path):
         "app_id": "TEST00001_00",
         "image_url": "https://image.api.playstation.com/old.png",
     }
-    psn._cached_presence_at = time.time() - 120
+    psn._cached_presence_at = time.time() - 400  # past PRESENCE_CACHE_MAX_AGE_S
     psn._last_presence_at = time.time()
     result = await psn.fetch_presence()
     assert result == {}
 
 
-@pytest.mark.asyncio
-async def test_successful_empty_presence_clears_previous_title(tmp_path, monkeypatch):
-    psn = PsnPresence(token_path=str(tmp_path / "tokens.json"), account_id="1")
-    psn._tokens = {
-        "access_token": "token",
-        "refresh_token": "refresh",
-        "access_expires_at": time.time() + 3600,
-    }
-    psn._cached_presence = {
-        "app_name": "Previous Game",
-        "app_id": "TEST00001_00",
-        "image_url": "https://image.api.playstation.com/old.png",
-    }
-    psn._cached_presence_at = time.time()
-
+def _empty_presence_http(monkeypatch, psn):
     class FakeResp:
         status = 200
 
@@ -264,6 +250,47 @@ async def test_successful_empty_presence_clears_previous_title(tmp_path, monkeyp
             return FakeResp()
 
     monkeypatch.setattr(psn, "_http", lambda: _SessionCM(FakeSession()))
+
+
+@pytest.mark.asyncio
+async def test_transient_empty_presence_holds_previous_title(tmp_path, monkeypatch):
+    psn = PsnPresence(token_path=str(tmp_path / "tokens.json"), account_id="1")
+    psn._tokens = {
+        "access_token": "token",
+        "refresh_token": "refresh",
+        "access_expires_at": time.time() + 3600,
+    }
+    psn._cached_presence = {
+        "app_name": "Previous Game",
+        "app_id": "TEST00001_00",
+        "image_url": "https://image.api.playstation.com/old.png",
+    }
+    psn._cached_presence_at = time.time()
+    _empty_presence_http(monkeypatch, psn)
+
+    result = await psn.fetch_presence()
+    assert result["app_id"] == "TEST00001_00"
+    assert psn._cached_presence["app_id"] == "TEST00001_00"
+    assert psn._empty_since > 0
+
+
+@pytest.mark.asyncio
+async def test_empty_presence_clears_after_hold_window(tmp_path, monkeypatch):
+    psn = PsnPresence(token_path=str(tmp_path / "tokens.json"), account_id="1")
+    psn._tokens = {
+        "access_token": "token",
+        "refresh_token": "refresh",
+        "access_expires_at": time.time() + 3600,
+    }
+    psn._cached_presence = {
+        "app_name": "Previous Game",
+        "app_id": "TEST00001_00",
+        "image_url": "https://image.api.playstation.com/old.png",
+    }
+    psn._cached_presence_at = time.time()
+    psn._empty_since = time.time() - 200  # past PRESENCE_EMPTY_HOLD_S
+    _empty_presence_http(monkeypatch, psn)
+
     result = await psn.fetch_presence()
     assert result == {}
     assert psn._cached_presence == {}

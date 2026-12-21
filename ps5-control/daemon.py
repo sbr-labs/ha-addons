@@ -194,6 +194,9 @@ class PS5Controller:
         self._cover_lock = asyncio.Lock()
         # title id -> (source url, image bytes, content type)
         self._cover_bytes: dict[str, tuple[str, bytes, str]] = {}
+        # Set in amain when presence is enabled — used to clear held title
+        # when the PS5 goes to rest.
+        self._psn: Optional["PsnPresence"] = None
 
     def refresh_status(self) -> dict:
         return self.device.get_status() or {}
@@ -821,6 +824,8 @@ async def keepalive_loop(controller: "PS5Controller") -> None:
                 controller.clear_media_info()
                 controller._psn_presence = {}
                 controller._cover_bytes = {}
+                if controller._psn is not None:
+                    controller._psn.clear_presence_cache()
         except Exception:
             log.exception("keepalive error")
         await asyncio.sleep(KEEPALIVE_S)
@@ -892,6 +897,7 @@ async def amain() -> None:
                 log.info(
                     "psn_presence: PSN tokens match Remote Play pairing account"
                 )
+            controller._psn = psn
             presence_task = asyncio.create_task(psn_presence_loop(controller, psn))
             log.info("psn_presence: enabled (poll every %ss)", PSN_PRESENCE_POLL_S)
         else:
