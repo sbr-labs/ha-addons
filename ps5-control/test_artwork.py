@@ -48,7 +48,7 @@ if "pyremoteplay" not in sys.modules:
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import daemon  # noqa: E402
-from psn_presence import PsnPresence, _parse_presence  # noqa: E402
+from psn_presence import PsnPresence, _parse_presence, decimal_account_id  # noqa: E402
 
 
 PNG = (
@@ -286,3 +286,62 @@ def test_keepalive_source_does_not_require_session():
     body = source[start:source.index("async def amain")]
     assert "refresh_media_info" in body
     assert "if controller.has_session:" not in body.split("refresh_media_info")[0][-200:]
+
+
+def test_decimal_account_id_normalizes_base64_and_digits():
+    assert decimal_account_id("123456789012345678") == "123456789012345678"
+    # 8-byte big-endian 1 → AAAAAAAAAAE=
+    assert decimal_account_id("AAAAAAAAAAE=") == "1"
+    assert decimal_account_id("") is None
+    assert decimal_account_id(None) is None
+
+
+@pytest.mark.asyncio
+async def test_state_rewrites_loopback_host_to_lan(monkeypatch):
+    ctrl = _controller()
+    ctrl.device.is_on = True
+    ctrl._psn_presence = {
+        "app_name": "Current Game",
+        "app_id": "TEST00002_00",
+        "image_url": "https://image.api.playstation.com/now.png",
+    }
+
+    async def fake_download(url: str):
+        return PNG, "image/png"
+
+    monkeypatch.setattr(daemon, "download_cover", fake_download)
+    monkeypatch.setattr(daemon, "detect_lan_ipv4", lambda: "192.0.2.10")
+
+    app = daemon.make_app(ctrl)
+    async with TestClient(TestServer(app)) as client:
+        # TestClient talks to 127.0.0.1 — public_http_host must not publish that.
+        state = await (await client.get("/state")).json()
+    assert state["app_id"] == "TEST00002_00"
+    assert "192.0.2.10" in state["image_url"]
+    assert "127.0.0.1" not in state["image_url"]
+    assert "/cover?" in state["image_url"]
+
+
+@pytest.mark.asyncio
+async def test_npsso_bootstrap_preferred_over_saved_tokens(tmp_path, monkeypatch):
+    token_path = tmp_path / "tokens.json"
+    token_path.write_text(
+        '{"access_token":"old","refresh_token":"old","access_expires_at":9999999999,'
+        '"account_id":"111"}'
+    )
+    psn = PsnPresence(token_path=str(token_path), account_id=None)
+
+    async def fake_bootstrap(npsso: str):
+        psn._tokens = {
+            "access_token": "new",
+            "refresh_token": "new",
+            "access_expires_at": time.time() + 3600,
+            "account_id": "222",
+        }
+        psn.account_id = "222"
+
+    monkeypatch.setattr(psn, "_bootstrap_from_npsso", fake_bootstrap)
+    ok = await psn.start(npsso="fresh-npsso-value")
+    assert ok is True
+    assert psn.account_id == "222"
+    assert psn._tokens.get("access_token") == "new"

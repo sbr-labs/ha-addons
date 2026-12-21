@@ -29,6 +29,7 @@ extra runtime deps, no upstream-breakage risk.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -149,15 +150,16 @@ class PsnPresence:
     # ---------- token lifecycle ----------
 
     async def start(self, npsso: Optional[str] = None) -> bool:
-        """Load saved tokens, OR bootstrap from npsso if provided.
+        """Bootstrap from npsso when provided, otherwise load saved tokens.
+
+        A pasted npsso always wins over `/data/psn_tokens.json`. That lets the
+        user replace tokens from the wrong PSN account without deleting files.
+        When the field is blank, saved tokens are reused as before.
 
         Returns True if presence is ready to fetch, False if user needs to
         provide a fresh npsso (saved tokens missing or invalidated).
         """
-        if self._load_tokens_from_disk():
-            log.info("psn: loaded saved tokens from %s", self.token_path)
-            return True
-        if npsso:
+        if npsso and npsso.strip():
             try:
                 await self._bootstrap_from_npsso(npsso.strip())
                 self._save_tokens()
@@ -165,7 +167,17 @@ class PsnPresence:
                 return True
             except Exception as exc:
                 log.error("psn: npsso bootstrap failed: %s", exc)
+                # Fall through to saved tokens so a bad paste doesn't wipe a
+                # working session until the user clears/fixes the field.
+                if self._load_tokens_from_disk():
+                    log.warning(
+                        "psn: falling back to saved tokens after npsso bootstrap failure"
+                    )
+                    return True
                 return False
+        if self._load_tokens_from_disk():
+            log.info("psn: loaded saved tokens from %s", self.token_path)
+            return True
         log.warning(
             "psn: no saved tokens at %s and no npsso provided — presence "
             "disabled. Get an npsso from https://ca.account.sony.com/api/v1/"
@@ -507,6 +519,31 @@ class _NoCloseSession:
         return self._sess
     async def __aexit__(self, *exc: Any) -> None:
         return None
+
+
+def decimal_account_id(value: Optional[str]) -> Optional[str]:
+    """Normalize a PSN account id to decimal digits.
+
+    Remote Play credentials store a base64 form; PSN presence uses decimal.
+    Returns None when the value cannot be normalized. Never logs the id.
+    """
+    s = (value or "").strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return s
+    try:
+        pad = "=" * ((4 - len(s) % 4) % 4)
+        raw = base64.b64decode(s + pad, validate=False)
+    except Exception:
+        return None
+    if len(raw) == 8:
+        return str(int.from_bytes(raw, "big"))
+    try:
+        text = raw.decode("ascii")
+    except Exception:
+        return None
+    return text if text.isdigit() else None
 
 
 def _presence_entries(data: dict[str, Any]) -> list[dict[str, Any]]:
