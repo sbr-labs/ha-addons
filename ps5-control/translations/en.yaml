@@ -18,7 +18,7 @@ configuration:
   psn_npsso_token:
     name: PSN npsso cookie (optional — for game cover art on the widget)
     description: >-
-      One-time paste to enable real-time "currently playing" + game cover art on the Remote 3 media-player widget. Without this, the widget shows the home image only. To get your npsso — sign in to your PSN account in any browser, open https://ca.account.sony.com/api/v1/ssocookie, copy the long value of "npsso" from the JSON (just the value, not the curly braces or quotes). Paste it here, Save, Restart. The add-on exchanges it for permanent OAuth tokens stored in /data/psn_tokens.json — you only do this once. You can clear this field after the first successful start; the saved tokens are what's used going forward. If Sony invalidates the tokens (~2 months idle), paste a fresh npsso here to re-bootstrap.
+      One-time paste for live "currently playing" + game cover art on the Remote 3 widget. Use the SAME PSN account signed into the PS5. Working steps: (1) At https://store.playstation.com sign out, then sign in again. (2) In the same browser open https://ca.account.sony.com/api/v1/ssocookie — you want {"npsso":"…"}. (3) Copy only the long value (not the braces/quotes/key). (4) Paste here immediately, Save, Restart. If that URL shows invalid_grant / Invalid login / error_code 20, you are not signed in — sign out/in on the store tab and hard-refresh ssocookie (or use a private window). After the log shows tokens persisted, clear this field; saved tokens in /data/psn_tokens.json take over. Re-paste a fresh npsso only if tokens expire (~2 months idle) or the log says the wrong account.
   log_level:
     name: Log level
     description: Daemon log verbosity. Set DEBUG only for troubleshooting.

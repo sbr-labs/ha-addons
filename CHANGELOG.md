@@ -5,6 +5,16 @@ Versions track the `ps5-control` add-on (the only add-on in the repo right
 now). Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.10] - 2026-12-21
+
+### Fixed
+- **npsso setup docs** now match the working Sony flow: sign out/in at
+  https://store.playstation.com first, then open
+  https://ca.account.sony.com/api/v1/ssocookie in the same browser. Documents
+  the common `invalid_grant` / "Invalid login" / `error_code` 20 response
+  (stale or missing sign-in) and how to recover. Add-on Configuration field
+  help text updated to match.
+
 ## [0.5.9] - 2026-12-21
 
 ### Fixed
