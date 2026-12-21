@@ -5,6 +5,15 @@ Versions track the `ps5-control` add-on (the only add-on in the repo right
 now). Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.13] - 2026-12-21
+
+### Added
+- Optional local home-screen image at `/data/home_image.png`. When that
+  file exists (and `home_image_url` is blank), `/home_image` serves it
+  instead of the bundled gamepad art. Lets a personal PS5 wordmark live
+  only on the HAOS box without shipping Sony trademarks in the add-on
+  image. Drop the PNG into the add-on's data folder and restart.
+
 ## [0.5.12] - 2026-12-21
 
 ### Fixed

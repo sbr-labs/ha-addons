@@ -171,15 +171,19 @@ Click the **Restart** button at the top of the add-on page. About 10 seconds lat
 
 Same place — **Configuration** tab, clear the **Custom media-player image** field (leave it blank), Save, Restart. The PS5 wordmark comes back.
 
-### Want the official PS5 wordmark instead of the default gamepad?
+### Want a PS5 wordmark instead of the default gamepad?
 
-The default is a generic gamepad illustration so the project doesn't redistribute Sony trademarks. If you'd rather see the official PS5 wordmark on the widget, paste this URL into the **Custom media-player image** field, Save, Restart:
+The default is a generic gamepad illustration so the project doesn't redistribute Sony trademarks. Two options:
+
+**A — Local file on HAOS (recommended for the Remote 3)**  
+Place a PNG at the add-on's persistent data path as `home_image.png` (inside the container that is `/data/home_image.png`). Leave **Custom media-player image** blank, Restart. The daemon serves it from `/home_image` on your LAN so the Remote does not need internet. On HAOS the host path is typically under Supervisor's apps data for this add-on.
+
+**B — External URL**  
+Paste a direct `.png` / `.jpg` link into **Custom media-player image**, Save, Restart. Example Wikimedia PNG render of the wordmark (the Remote must be able to reach the internet):
 
 ```
 https://upload.wikimedia.org/wikipedia/commons/thumb/c/cb/PlayStation_5_logo_and_wordmark.svg/500px-PlayStation_5_logo_and_wordmark.svg.png
 ```
-
-This is the Wikimedia-hosted PNG render of the wordmark — works straight out of the box, no copyright issues since you're personally pointing your own widget at Wikimedia's copy.
 
 ### "But my picture still doesn't show up!"
 
