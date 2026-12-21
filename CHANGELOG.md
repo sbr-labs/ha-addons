@@ -5,6 +5,17 @@ Versions track the `ps5-control` add-on (the only add-on in the repo right
 now). Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.11] - 2026-12-21
+
+### Fixed
+- **False "DIFFERENT account" warning** after a correct npsso paste. Remote
+  Play credentials store the PSN user id as little-endian base64 (same as
+  `pair.py` / Chiaki); the comparison helper was decoding big-endian, so a
+  matching account looked like a mismatch. Fixed endianness; log now
+  confirms when tokens match pairing. Empty-title hint while the PS5 is on
+  now points at Appear Offline / game-activity privacy instead of blaming
+  the wrong npsso.
+
 ## [0.5.10] - 2026-12-21
 
 ### Fixed

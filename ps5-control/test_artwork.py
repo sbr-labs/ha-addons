@@ -289,9 +289,16 @@ def test_keepalive_source_does_not_require_session():
 
 
 def test_decimal_account_id_normalizes_base64_and_digits():
+    import base64
+
     assert decimal_account_id("123456789012345678") == "123456789012345678"
-    # 8-byte big-endian 1 → AAAAAAAAAAE=
-    assert decimal_account_id("AAAAAAAAAAE=") == "1"
+    # pyremoteplay / Chiaki: little-endian 8-byte user_id → base64
+    # 1 → AQAAAAAAAAA=
+    assert decimal_account_id("AQAAAAAAAAA=") == "1"
+    roundtrip = base64.b64encode((9876543210).to_bytes(8, "little")).decode()
+    assert decimal_account_id(roundtrip) == "9876543210"
+    # Big-endian encoding of 1 must NOT be treated as 1 (that was the bug).
+    assert decimal_account_id("AAAAAAAAAAE=") != "1"
     assert decimal_account_id("") is None
     assert decimal_account_id(None) is None
 

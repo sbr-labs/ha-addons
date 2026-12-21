@@ -526,8 +526,10 @@ class _NoCloseSession:
 def decimal_account_id(value: Optional[str]) -> Optional[str]:
     """Normalize a PSN account id to decimal digits.
 
-    Remote Play credentials store a base64 form; PSN presence uses decimal.
-    Returns None when the value cannot be normalized. Never logs the id.
+    Remote Play / pyremoteplay / Chiaki store the id as base64 of the 8-byte
+    **little-endian** user_id (see pair.to_base64_account_id). PSN presence
+    APIs use the decimal form of that same integer. Returns None when the
+    value cannot be normalized. Never logs the id.
     """
     s = (value or "").strip()
     if not s:
@@ -540,7 +542,7 @@ def decimal_account_id(value: Optional[str]) -> Optional[str]:
     except Exception:
         return None
     if len(raw) == 8:
-        return str(int.from_bytes(raw, "big"))
+        return str(int.from_bytes(raw, "little"))
     try:
         text = raw.decode("ascii")
     except Exception:
