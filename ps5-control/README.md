@@ -111,7 +111,7 @@ psn_presence: enabled (poll every 30s)
 psn_presence: <game name> (PPSA...)
 ```
 
-Within ~30 seconds, the Remote 3's media-player widget switches from the generic gamepad to the actual cover art for whatever's on screen. The `/state` endpoint also starts returning the real `app` and `app_id` (useful for HA automations / dashboards).
+Within ~30 seconds, the Remote 3's media-player widget switches from the generic gamepad to the actual cover art for whatever's on screen. The `/state` endpoint also starts returning the real `app` and `app_id` (useful for HA automations / dashboards). The widget image URL is served by the daemon (`/cover?title=...`) and changes when the running title changes, so the remote reloads the picture from the LAN.
 
 ### Step 4 — Clear the field (optional, but recommended)
 
