@@ -93,10 +93,15 @@ REFRESH_LEEWAY_S = 120
 # cached result during the cooldown.
 PSN_MIN_FETCH_INTERVAL_S = float(os.environ.get("PSN_MIN_FETCH_INTERVAL_S", "5"))
 
-# If Sony cannot be reached, keep showing the last title only briefly.
-# After this the cache is dropped so the widget does not stay on a game
-# that is no longer running.
-PRESENCE_CACHE_MAX_AGE_S = float(os.environ.get("PRESENCE_CACHE_MAX_AGE_S", "90"))
+# If Sony cannot be reached (errors / 429), keep showing the last title
+# for this long before dropping it.
+PRESENCE_CACHE_MAX_AGE_S = float(os.environ.get("PRESENCE_CACHE_MAX_AGE_S", "300"))
+
+# Sony often returns a successful empty presence (offline / no title) for
+# a poll or two even while a game is still running. Hold the last known
+# title through those blanks so the Remote widget does not flash back to
+# the home image. After this many seconds of continuous empties, clear.
+PRESENCE_EMPTY_HOLD_S = float(os.environ.get("PRESENCE_EMPTY_HOLD_S", "180"))
 
 # Backoff schedule (seconds) when Sony returns 429. Each successive 429
 # advances one rung; first non-429 success resets back to 0.
@@ -144,8 +149,16 @@ class PsnPresence:
         self._last_presence_at: float = 0.0
         self._cooldown_until: float = 0.0     # set when Sony 429s us
         self._backoff_step: int = 0            # index into BACKOFF_SCHEDULE_S
-        self._cached_presence: dict[str, str] = {}  # last successful result
+        self._cached_presence: dict[str, str] = {}  # last non-empty title
         self._cached_presence_at: float = 0.0
+        # When set, continuous empty 200s started at this monotonic time.
+        self._empty_since: float = 0.0
+
+    def clear_presence_cache(self) -> None:
+        """Drop held title (e.g. PS5 went to rest)."""
+        self._cached_presence = {}
+        self._cached_presence_at = 0.0
+        self._empty_since = 0.0
 
     # ---------- token lifecycle ----------
 
@@ -436,21 +449,45 @@ class PsnPresence:
             cover = await self._fetch_cover_art(result["app_id"])
             if cover:
                 result["image_url"] = cover
-        # Cache the latest successful result so it can be served during
-        # backoff windows / inter-call cooldowns. An empty result means
-        # nothing is playing and must replace the previous title.
-        self._cached_presence = dict(result)
-        self._cached_presence_at = time.time()
-        return result
+            self._cached_presence = dict(result)
+            self._cached_presence_at = time.time()
+            self._empty_since = 0.0
+            return result
+
+        # Successful empty: Sony said nothing is playing. That is often a
+        # transient blip while a game is still on screen — hold the last
+        # title briefly instead of wiping the Remote widget immediately.
+        return self._hold_or_clear_empty()
+
+    def _hold_or_clear_empty(self) -> dict[str, str]:
+        """Keep the last title through short empty streaks, then clear."""
+        if not self._cached_presence.get("app_id"):
+            self.clear_presence_cache()
+            return {}
+        now = time.time()
+        if not self._empty_since:
+            self._empty_since = now
+            log.info(
+                "psn: empty presence from Sony — holding last title for up to %ss",
+                int(PRESENCE_EMPTY_HOLD_S),
+            )
+        held = now - self._empty_since
+        if held < PRESENCE_EMPTY_HOLD_S:
+            return dict(self._cached_presence)
+        log.info(
+            "psn: empty presence for %ss — clearing held title",
+            int(held),
+        )
+        self.clear_presence_cache()
+        return {}
 
     def _cached_or_empty(self) -> dict[str, str]:
-        """Return the last successful presence while it is still fresh."""
+        """Return the last presence while it is still fresh (errors / 429)."""
         if not self._cached_presence:
             return {}
         if (time.time() - self._cached_presence_at) > PRESENCE_CACHE_MAX_AGE_S:
             log.info("psn: dropping stale presence cache")
-            self._cached_presence = {}
-            self._cached_presence_at = 0.0
+            self.clear_presence_cache()
             return {}
         return dict(self._cached_presence)
 

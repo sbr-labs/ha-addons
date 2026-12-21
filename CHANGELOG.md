@@ -5,6 +5,16 @@ Versions track the `ps5-control` add-on (the only add-on in the repo right
 now). Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.12] - 2026-12-21
+
+### Fixed
+- **Cover art flashed on then disappeared.** A successful empty Sony
+  presence poll immediately wiped the last title, so intermittent blanks
+  sent the Remote back to the home image. Empty polls now **hold** the
+  last known title for 3 minutes (`PRESENCE_EMPTY_HOLD_S`); only a long
+  empty streak clears it. Error/429 cache keep is 5 minutes. Held title
+  is cleared when the PS5 goes to rest.
+
 ## [0.5.11] - 2026-12-21
 
 ### Fixed
