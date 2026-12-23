@@ -4,6 +4,13 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.6] - 2026-12-23
+
+### Added
+- The add-on advertises the Living Room Remote server on the local network so
+  the app can find it without a saved address. Home Assistant is advertised as
+  the primary server.
+
 ## Living Room Remote [1.0.5] - 2026-12-23
 
 ### Fixed

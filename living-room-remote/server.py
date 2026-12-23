@@ -359,7 +359,7 @@ def remote_alive():
     if not REMOTE:
         return False, {}
     now = time.time()
-    if now - _alive_cache["at"] < 4:
+    if now - _alive_cache["at"] < 10:
         return _alive_cache["alive"], _alive_cache["version"]
     status, body = http_json("GET", f"http://{REMOTE}/api/pub/version", timeout=0.4)
     alive = status == 200
@@ -373,7 +373,7 @@ def dock_alive(host):
         return False
     now = time.time()
     cached = _dock_cache.get(host)
-    if cached and now - cached[0] < 4:
+    if cached and now - cached[0] < 10:
         return cached[1]
     try:
         socket.create_connection((host, 80), timeout=0.4).close()
@@ -1354,6 +1354,40 @@ def fallback(body):
     return {"ok": False, "error": "Unknown fallback action"}
 
 
+def local_ipv4():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("1.1.1.1", 80))
+        return sock.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+def advertise_mdns():
+    try:
+        from zeroconf import ServiceInfo, Zeroconf
+    except Exception:
+        log("mdns unavailable")
+        return None
+    role = os.environ.get("MDNS_ROLE") or "primary"
+    name = "Living Room Remote" if role == "primary" else "Living Room Remote Backup"
+    address = local_ipv4()
+    info = ServiceInfo(
+        "_livingroom._tcp.local.",
+        f"{name}._livingroom._tcp.local.",
+        addresses=[socket.inet_aton(address)],
+        port=PORT,
+        properties={"role": role},
+        server=f"{socket.gethostname().split('.')[0]}.local.",
+    )
+    zeroconf = Zeroconf()
+    zeroconf.register_service(info)
+    log("mdns advertised")
+    return zeroconf
+
+
 def main():
     seed_data_files()
     _load_ha()
@@ -1367,6 +1401,7 @@ def main():
         log("remote credentials unavailable")
     log("home assistant token loaded" if _secrets["ha_token"] else "home assistant token unavailable")
     server = ThreadingHTTPServer((HOST, PORT), Handler)
+    advertise_mdns()
     log(f"listening on {PORT}")
     server.serve_forever()
 

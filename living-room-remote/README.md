@@ -24,7 +24,7 @@ Set the Remote 3 address and each dock address in the add-on Configuration tab. 
 
 On the home Wi-Fi, open `http://<home-assistant-lan-ip>:8793`.
 
-In the Universal Remote 3 app, tap the gear at the top right, enter that Home Assistant address, then Save. If Home Assistant is unavailable, use the backup home server address.
+The Universal Remote 3 app finds this add-on on the home network. If discovery fails, tap the gear at the top right and enter the server address. If Home Assistant is unavailable, the app uses the backup server when that server is advertised.
 
 ## What it serves
 
