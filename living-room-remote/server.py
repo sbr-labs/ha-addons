@@ -7,6 +7,7 @@ remains the backup.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
@@ -238,15 +239,19 @@ def ha_picture_url(entity_id):
 
 def cache_ha_artwork(artwork_id, entity_id):
     image, _kind = artwork_paths(artwork_id)
-    if image and image.is_file() and time.time() - image.stat().st_mtime < 30:
-        return artwork_id
     url = ha_picture_url(entity_id)
+    stamp = ARTWORK / (artwork_id + ".pic")
+    finger = hashlib.sha256(url.encode()).hexdigest() if url else ""
+    if image and image.is_file() and stamp.is_file() and stamp.read_text() == finger and artwork_ready(artwork_id):
+        return artwork_id
     if not url:
         return artwork_id if artwork_ready(artwork_id) else ""
     headers = ha_headers() if url.startswith(_secrets.get("ha_url") or "http://supervisor/core") else {}
     status, payload, content_type = http_bytes(url, headers=headers)
     if status == 200 and payload and (content_type.startswith("image/") or payload[:8] == b"\x89PNG\r\n\x1a\n" or payload[:2] == b"\xff\xd8"):
         save_artwork(artwork_id, payload, content_type if content_type.startswith("image/") else "image/jpeg")
+        if finger:
+            stamp.write_text(finger)
         return artwork_id
     return artwork_id if artwork_ready(artwork_id) else ""
 
@@ -385,6 +390,13 @@ def dock_alive(host):
 
 
 def ha_state(entity_id):
+    record = ha_record(entity_id)
+    if not record:
+        return None
+    return {"state": record.get("state"), "name": (record.get("attributes") or {}).get("friendly_name")}
+
+
+def ha_record(entity_id):
     if not entity_id:
         return None
     status, body = http_json(
@@ -395,7 +407,148 @@ def ha_state(entity_id):
     )
     if status != 200 or not isinstance(body, dict):
         return None
-    return {"state": body.get("state"), "name": (body.get("attributes") or {}).get("friendly_name")}
+    return body
+
+
+def ha_states():
+    status, body = http_json(
+        "GET",
+        f"{_secrets['ha_url']}/api/states",
+        headers=ha_headers(),
+        timeout=8,
+    )
+    return body if status == 200 and isinstance(body, list) else []
+
+
+def volume_percent(value):
+    try:
+        level = float(value)
+    except (TypeError, ValueError):
+        return None
+    if level <= 1:
+        level *= 100
+    level = max(0, min(100, level))
+    rounded = round(level, 1)
+    return int(rounded) if float(rounded).is_integer() else rounded
+
+
+def artwork_for_player(entity_id):
+    if not entity_id:
+        return ""
+    artwork_id = "ha-" + entity_id.replace(".", "-")
+    cached = cache_ha_artwork(artwork_id, entity_id)
+    if not cached or not artwork_ready(cached):
+        return ""
+    image, kind_path = artwork_paths(cached)
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()[:12]
+    versioned = f"{cached}-{digest}"
+    if not ARTWORK_ID.match(versioned):
+        return cached
+    versioned_image, _kind = artwork_paths(versioned)
+    if not versioned_image or not versioned_image.is_file() or versioned_image.stat().st_mtime < image.stat().st_mtime:
+        content_type = kind_path.read_text().strip() if kind_path and kind_path.is_file() else "image/jpeg"
+        save_artwork(versioned, image.read_bytes(), content_type or "image/jpeg")
+    return versioned
+
+
+def playstation_game(states):
+    for item in states:
+        entity_id = str(item.get("entity_id") or "")
+        if not entity_id.startswith("sensor.") or "playstation" not in entity_id or "activity" not in entity_id:
+            continue
+        attrs = item.get("attributes") or {}
+        game = str(attrs.get("activity") or item.get("state") or "").strip()
+        if game and game.lower() not in {"none", "off", "standby", "unknown", "unavailable", "idle"}:
+            return game, entity_id
+    return "", ""
+
+
+def living_room_music(states):
+    for item in states:
+        entity_id = str(item.get("entity_id") or "")
+        if not entity_id.startswith("media_player.") or str(item.get("state") or "") != "playing":
+            continue
+        attrs = item.get("attributes") or {}
+        if str(attrs.get("media_content_type") or "") != "music":
+            continue
+        name = str(attrs.get("friendly_name") or "")
+        if "living room" not in name.lower():
+            continue
+        title = str(attrs.get("media_title") or "").strip()
+        if not title:
+            continue
+        artist = str(attrs.get("media_artist") or "").strip()
+        return {"title": title, "detail": artist, "entity_id": entity_id}
+    return None
+
+
+def now_playing_payload(activity):
+    room_on = bool(activity and activity != "Power Off")
+    denon = ha_record(DENON_PLAYER) or {}
+    denon_attrs = denon.get("attributes") or {}
+    volume = volume_percent(denon_attrs.get("volume_level"))
+    muted = bool(denon_attrs.get("is_volume_muted"))
+    volume_label = ""
+    if volume is not None and muted:
+        volume_label = f"Volume {volume:g}%, muted"
+    elif muted:
+        volume_label = "Muted"
+    elif volume is not None:
+        volume_label = f"Volume {volume:g}%"
+    title = ""
+    detail = ""
+    kind = "off"
+    artwork = ""
+    states = ha_states() if room_on else []
+    game, _game_entity = playstation_game(states) if room_on else ("", "")
+    music = living_room_music(states) if room_on else None
+    sky = ha_record(SKY_PLAYER) if room_on else None
+    sky_attrs = (sky or {}).get("attributes") or {}
+    apple = ha_record(APPLETV_PLAYER) if room_on else None
+    apple_attrs = (apple or {}).get("attributes") or {}
+    if room_on and activity == "PlayStation 5" and game:
+        kind = "game"
+        title = game
+        detail = "PlayStation 5"
+    elif room_on and (activity == "Sky Q" or str((sky or {}).get("state") or "") == "playing"):
+        channel = str(sky_attrs.get("media_channel") or sky_attrs.get("source") or "").strip()
+        programme = str(sky_attrs.get("media_series_title") or "").strip()
+        media_title = str(sky_attrs.get("media_title") or "").strip()
+        if programme and programme != channel:
+            detail = programme
+        elif media_title and media_title != channel:
+            detail = media_title
+        if channel or detail:
+            kind = "sky"
+            title = channel or detail
+            artwork = artwork_for_player(SKY_PLAYER)
+    elif room_on and music:
+        kind = "music"
+        title = music["title"]
+        detail = music["detail"]
+        artwork = artwork_for_player(music["entity_id"])
+    elif room_on and str((apple or {}).get("state") or "") in {"playing", "paused"}:
+        title = str(apple_attrs.get("media_title") or apple_attrs.get("app_name") or activity or "").strip()
+        detail = str(apple_attrs.get("media_artist") or apple_attrs.get("app_name") or "").strip()
+        if title:
+            kind = "activity"
+            artwork = artwork_for_player(APPLETV_PLAYER)
+    elif room_on:
+        kind = "activity"
+        title = str(activity or "")
+        artwork = current_artwork(read_json(CACHE, {}), True)
+    if not artwork and room_on:
+        artwork = current_artwork(read_json(CACHE, {}), True)
+    return {
+        "room_on": room_on,
+        "kind": kind,
+        "title": title,
+        "detail": detail if detail != title else "",
+        "volume": volume,
+        "muted": muted,
+        "volume_label": volume_label,
+        "artwork": artwork,
+    }
 
 
 def ha_service(domain, service, entity_id, extra=None):
@@ -697,6 +850,33 @@ def is_screen_stop(item):
 SKIP_COMMANDS = {"media_player.off", "off", "POWER_OFF", "POWER_TOGGLE"}
 
 
+def sky_channel_map():
+    data = read_json(DATA / "sky-channel-map.json", {})
+    return data if isinstance(data, dict) else {}
+
+
+def sky_channel_entry(channel="", command=""):
+    mapping = sky_channel_map()
+    for key in (channel, command):
+        item = mapping.get(str(key or "").strip())
+        if isinstance(item, dict):
+            return item
+    wanted = str(channel or "").strip().lower()
+    if wanted:
+        for key, item in mapping.items():
+            if str(key).strip().lower() == wanted and isinstance(item, dict) and item.get("icon"):
+                return item
+    return {}
+
+
+def sky_channel_artwork(channel):
+    icon = str(sky_channel_entry(channel=channel).get("icon") or "")
+    if not icon:
+        return ""
+    artwork_id = cache_remote_icon(icon)
+    return artwork_id if artwork_id and artwork_ready(artwork_id) else ""
+
+
 def command_label(item):
     text = item.get("text")
     if isinstance(text, dict):
@@ -704,6 +884,9 @@ def command_label(item):
     if text:
         return str(text)
     cmd = ((item.get("command") or {}).get("params") or {}).get("command") or (item.get("command") or {}).get("cmd_id") or ""
+    mapped = str(sky_channel_entry(command=cmd).get("name") or "")
+    if mapped:
+        return mapped
     names = {"red": "Red", "green": "Green", "yellow": "Yellow", "blue": "Blue"}
     if str(cmd).lower() in names:
         return names[str(cmd).lower()]
@@ -1175,6 +1358,7 @@ def status_payload():
         "firmware": (version or {}).get("os"),
         "activity": shown_activity(cache, alive),
         "artwork": current_artwork(cache, alive),
+        "now_playing": now_playing_payload(shown_activity(cache, alive)),
         "activities": activity_choices(cache),
         "pending": pending,
         "sub_dock": any_dock,
@@ -1224,6 +1408,20 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/status":
             self._send(200, status_payload())
+            return
+        if path == "/api/now":
+            cache = read_json(CACHE, {})
+            alive, _version = remote_alive()
+            activity = shown_activity(cache, alive)
+            self._send(200, {
+                "ok": True,
+                "remote_awake": alive,
+                "activity": activity,
+                "artwork": current_artwork(cache, alive),
+                "now_playing": now_playing_payload(activity),
+                "activities": [],
+                "lights": [],
+            })
             return
         if path == "/api/power":
             self._send(200, power_plan())
