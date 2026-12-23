@@ -422,7 +422,9 @@ def volume_percent(value):
         return None
     if level <= 1:
         level *= 100
-    return max(0, min(100, int(round(level))))
+    level = max(0, min(100, level))
+    rounded = round(level, 1)
+    return int(rounded) if float(rounded).is_integer() else rounded
 
 
 def artwork_for_player(entity_id):
@@ -472,11 +474,11 @@ def now_playing_payload(activity):
     muted = bool(denon_attrs.get("is_volume_muted"))
     volume_label = ""
     if volume is not None and muted:
-        volume_label = f"Volume {volume}%, muted"
+        volume_label = f"Volume {volume:g}%, muted"
     elif muted:
         volume_label = "Muted"
     elif volume is not None:
-        volume_label = f"Volume {volume}%"
+        volume_label = f"Volume {volume:g}%"
     title = ""
     detail = ""
     kind = "off"
@@ -1360,6 +1362,20 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/status":
             self._send(200, status_payload())
+            return
+        if path == "/api/now":
+            cache = read_json(CACHE, {})
+            alive, _version = remote_alive()
+            activity = shown_activity(cache, alive)
+            self._send(200, {
+                "ok": True,
+                "remote_awake": alive,
+                "activity": activity,
+                "artwork": current_artwork(cache, alive),
+                "now_playing": now_playing_payload(activity),
+                "activities": [],
+                "lights": [],
+            })
             return
         if path == "/api/power":
             self._send(200, power_plan())
