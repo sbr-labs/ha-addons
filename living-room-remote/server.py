@@ -1467,13 +1467,52 @@ def sky_channel_artwork(channel):
     return artwork_id if artwork_id and artwork_ready(artwork_id) else ""
 
 
+LONG_PRESS_LABELS = {
+    "APP_SWITCHER": "App Switcher",
+    "SWIPE_UP": "Swipe Up",
+    "SWIPE_DOWN": "Swipe Down",
+    "SWIPE_LEFT": "Swipe Left",
+    "SWIPE_RIGHT": "Swipe Right",
+    "AUDYSSEY_LFC": "Audyssey On",
+    "AUDYSSEY_LFC_OFF": "Audyssey Off",
+    "AUDYSSEY_LFC_TOGGLE": "Audyssey",
+    "PS": "PS",
+    "BACK": "Back",
+    "I": "Info",
+    "DISPLAY": "Display",
+    "MENU_POP_UP": "Popup",
+    "help": "Help",
+    "media_player.info": "Info",
+}
+
+
+def long_press_label(button, command, short_label):
+    cmd = str((command or {}).get("cmd_id") or "")
+    param = str(((command or {}).get("params") or {}).get("command") or "")
+    for key in (cmd, param):
+        if key in LONG_PRESS_LABELS:
+            return LONG_PRESS_LABELS[key]
+    play = playback_label(button, command)
+    if play and play != short_label and play != BUTTON_LABELS.get(button, button):
+        return play
+    if is_playback_command(command):
+        return play
+    base = short_label or BUTTON_LABELS.get(button, button)
+    return (base + " hold") if base else ""
+
+
 def command_label(item):
     text = item.get("text")
     if isinstance(text, dict):
         text = text.get("en") or text.get("en_US") or next(iter(text.values()), "")
     if text:
         return str(text)
-    cmd = ((item.get("command") or {}).get("params") or {}).get("command") or (item.get("command") or {}).get("cmd_id") or ""
+    command = item.get("command") or {}
+    params = command.get("params") or {}
+    source = str(params.get("source") or params.get("channel") or "").strip()
+    if source:
+        return source
+    cmd = params.get("command") or command.get("cmd_id") or ""
     mapped = str(sky_channel_entry(command=cmd).get("name") or "")
     if mapped:
         return mapped
@@ -1482,9 +1521,28 @@ def command_label(item):
         return names[str(cmd).lower()]
     if str(cmd).isdigit():
         return str(cmd)
+    known = {
+        "media_player.play_pause": "Play/Pause",
+        "media_player.previous": "Previous",
+        "media_player.next": "Next",
+        "media_player.play": "Play",
+        "media_player.pause": "Pause",
+        "media_player.stop": "Stop",
+        "media_player.fast_forward": "Fast Forward",
+        "media_player.rewind": "Rewind",
+    }
+    if str(cmd) in known:
+        return known[str(cmd)]
     icon = str(item.get("icon") or "")
+    mapped_icon = str(sky_channel_entry(channel=icon).get("name") or "")
+    if mapped_icon:
+        return mapped_icon
     if icon.startswith("uc:") and icon[3:].isdigit():
         return icon[3:]
+    if icon == "uc:map-pin":
+        return "Pin"
+    if cmd:
+        return "Shortcut"
     return ""
 
 
@@ -1622,6 +1680,8 @@ def fetch_activity_controls(entity_id):
                 continue
             if short.get("cmd_id") and short.get("cmd_id") not in SKIP_COMMANDS:
                 label = playback_label(button, short) if button in PLAYBACK_BUTTONS else BUTTON_LABELS.get(button, button)
+                if str(short.get("cmd_id") or "") == "PS" or str(((short.get("params") or {}).get("command") or "")) == "PS":
+                    label = "PS"
                 buttons.append({
                     "id": "button:" + button,
                     "label": label,
@@ -1629,16 +1689,30 @@ def fetch_activity_controls(entity_id):
                     "group": playback_group(label) if button in PLAYBACK_BUTTONS else "",
                 })
             long = item.get("long_press") or {}
-            if button in PLAYBACK_BUTTONS and long.get("cmd_id") and long.get("cmd_id") not in SKIP_COMMANDS and long.get("cmd_id") not in ("TURN_SCREEN_OFF", "TURN_SCREEN_ON"):
-                long_label = playback_label(button, long)
-                short_label = playback_label(button, short) if short.get("cmd_id") else ""
-                if is_playback_command(long) and long_label != short_label:
+            long_cmd = str(long.get("cmd_id") or "")
+            if long_cmd and long_cmd not in SKIP_COMMANDS and long_cmd not in ("TURN_SCREEN_OFF", "TURN_SCREEN_ON"):
+                short_label = ""
+                if short.get("cmd_id"):
+                    short_label = playback_label(button, short) if button in PLAYBACK_BUTTONS else BUTTON_LABELS.get(button, button)
+                    if str(short.get("cmd_id") or "") == "PS":
+                        short_label = "PS"
+                long_label = long_press_label(button, long, short_label)
+                same_command = short.get("cmd_id") == long.get("cmd_id") and (short.get("params") or {}) == (long.get("params") or {})
+                if long_label and long_label != short_label and not same_command and not command_turns_playstation_off(long.get("entity_id"), long_cmd, long.get("params")):
+                    if any(existing.get("label") == long_label for existing in buttons):
+                        long_label = long_label + " hold"
                     buttons.append({
                         "id": "button:" + button + ":long",
                         "label": long_label,
                         "repeat": False,
-                        "group": playback_group(long_label),
+                        "group": playback_group(long_label) if is_playback_command(long) else "",
                     })
+    seen_labels = set()
+    for item in buttons:
+        label = item.get("label") or ""
+        if label in seen_labels:
+            item["label"] = label + " hold"
+        seen_labels.add(item.get("label") or "")
     pages = []
     ustatus, ui = http_json("GET", f"http://{REMOTE}/api/activities/{quote(entity_id, safe='')}/ui", headers=remote_headers())
     if ustatus == 200 and isinstance(ui, dict):

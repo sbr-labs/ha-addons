@@ -4,6 +4,14 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.12] - 2026-12-23
+
+### Fixed
+- Icon-only activity page buttons keep a label, including Sky channel
+  shortcuts that only store the channel in the command.
+- The PlayStation Record button is labelled PS, matching the Remote 3 command.
+- Mapped long-press commands are available as their own buttons.
+
 ## Living Room Remote [1.0.11] - 2026-12-23
 
 ### Added
