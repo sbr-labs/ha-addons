@@ -7,6 +7,7 @@ remains the backup.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
@@ -238,15 +239,19 @@ def ha_picture_url(entity_id):
 
 def cache_ha_artwork(artwork_id, entity_id):
     image, _kind = artwork_paths(artwork_id)
-    if image and image.is_file() and time.time() - image.stat().st_mtime < 30:
-        return artwork_id
     url = ha_picture_url(entity_id)
+    stamp = ARTWORK / (artwork_id + ".pic")
+    finger = hashlib.sha256(url.encode()).hexdigest() if url else ""
+    if image and image.is_file() and stamp.is_file() and stamp.read_text() == finger and artwork_ready(artwork_id):
+        return artwork_id
     if not url:
         return artwork_id if artwork_ready(artwork_id) else ""
     headers = ha_headers() if url.startswith(_secrets.get("ha_url") or "http://supervisor/core") else {}
     status, payload, content_type = http_bytes(url, headers=headers)
     if status == 200 and payload and (content_type.startswith("image/") or payload[:8] == b"\x89PNG\r\n\x1a\n" or payload[:2] == b"\xff\xd8"):
         save_artwork(artwork_id, payload, content_type if content_type.startswith("image/") else "image/jpeg")
+        if finger:
+            stamp.write_text(finger)
         return artwork_id
     return artwork_id if artwork_ready(artwork_id) else ""
 
@@ -432,7 +437,18 @@ def artwork_for_player(entity_id):
         return ""
     artwork_id = "ha-" + entity_id.replace(".", "-")
     cached = cache_ha_artwork(artwork_id, entity_id)
-    return cached if cached and artwork_ready(cached) else ""
+    if not cached or not artwork_ready(cached):
+        return ""
+    image, kind_path = artwork_paths(cached)
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()[:12]
+    versioned = f"{cached}-{digest}"
+    if not ARTWORK_ID.match(versioned):
+        return cached
+    versioned_image, _kind = artwork_paths(versioned)
+    if not versioned_image or not versioned_image.is_file() or versioned_image.stat().st_mtime < image.stat().st_mtime:
+        content_type = kind_path.read_text().strip() if kind_path and kind_path.is_file() else "image/jpeg"
+        save_artwork(versioned, image.read_bytes(), content_type or "image/jpeg")
+    return versioned
 
 
 def playstation_game(states):
@@ -505,7 +521,7 @@ def now_playing_payload(activity):
         if channel or detail:
             kind = "sky"
             title = channel or detail
-            artwork = sky_channel_artwork(title) or artwork_for_player(SKY_PLAYER)
+            artwork = artwork_for_player(SKY_PLAYER)
     elif room_on and music:
         kind = "music"
         title = music["title"]
