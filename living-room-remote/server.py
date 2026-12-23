@@ -217,6 +217,9 @@ def ha_picture_url(entity_id):
 
 
 def cache_ha_artwork(artwork_id, entity_id):
+    image, _kind = artwork_paths(artwork_id)
+    if image and image.is_file() and time.time() - image.stat().st_mtime < 30:
+        return artwork_id
     url = ha_picture_url(entity_id)
     if not url:
         return artwork_id if artwork_ready(artwork_id) else ""
