@@ -713,6 +713,55 @@ def playstation_game(states):
     return "", ""
 
 
+ACTIVITY_APP_WORDS = {
+    "Netflix": ("netflix",),
+    "Prime": ("prime video", "prime"),
+    "Disney+": ("disney",),
+    "DAZN": ("dazn",),
+    "YouTube": ("youtube",),
+    "YouTube TV": ("youtube tv", "youtubetv"),
+    "BBC IPlayer": ("iplayer",),
+    "BBC iPlayer": ("iplayer",),
+    "Amazon Stick": ("amazon stick", "fire tv", "firetv"),
+    "HEOS": ("heos",),
+    "Apple TV": ("apple tv", "appletv"),
+    "Apple AirPlay": ("airplay",),
+}
+
+
+def player_is_playing(record):
+    return str((record or {}).get("state") or "") in {"playing", "paused"}
+
+
+def player_has_picture(record):
+    attrs = (record or {}).get("attributes") or {}
+    return bool(attrs.get("entity_picture") or attrs.get("entity_picture_local"))
+
+
+def activity_playing_record(activity, states):
+    words = ACTIVITY_APP_WORDS.get(activity) or ()
+    if not words:
+        return None
+    matches = []
+    for item in states or []:
+        entity_id = str(item.get("entity_id") or "")
+        if not entity_id.startswith("media_player.") or not player_is_playing(item):
+            continue
+        attrs = item.get("attributes") or {}
+        blob = " ".join([
+            str(attrs.get("app_name") or ""),
+            str(attrs.get("source") or ""),
+            str(attrs.get("media_title") or ""),
+            str(attrs.get("friendly_name") or ""),
+        ]).lower()
+        if any(word in blob for word in words):
+            matches.append(item)
+    for item in matches:
+        if player_has_picture(item):
+            return item
+    return matches[0] if matches else None
+
+
 def living_room_music(states):
     for item in states:
         entity_id = str(item.get("entity_id") or "")
@@ -790,8 +839,10 @@ def now_playing_payload(activity):
         playing = str(apple.get("state") or "") in {"playing", "paused"}
         title = str(apple_attrs.get("media_title") or apple_attrs.get("app_name") or "").strip()
         detail = str(apple_attrs.get("media_artist") or apple_attrs.get("app_name") or "").strip()
-        if playing and title:
+        if playing and (title or player_has_picture(apple)):
             kind = "activity"
+            if not title:
+                title = str(activity or "")
             artwork = artwork_for_player(APPLETV_PLAYER)
         else:
             kind = "activity"
@@ -802,10 +853,10 @@ def now_playing_payload(activity):
         player = ha_record(BLURAY_PLAYER) or {}
         attrs = player.get("attributes") or {}
         media_title = str(attrs.get("media_title") or "").strip()
-        playing = str(player.get("state") or "") in {"playing", "paused"} and bool(media_title)
+        playing = str(player.get("state") or "") in {"playing", "paused"} and bool(media_title or player_has_picture(player))
         if playing:
             kind = "activity"
-            title = media_title
+            title = media_title or "Blu Ray"
             artwork = artwork_for_player(BLURAY_PLAYER)
         else:
             kind = "activity"
@@ -823,9 +874,17 @@ def now_playing_payload(activity):
             title = str(activity or "")
             artwork = activity_icon_artwork(activity)
     elif room_on:
-        kind = "activity"
-        title = str(activity or "")
-        artwork = activity_icon_artwork(activity)
+        record = activity_playing_record(activity, states)
+        if record and player_has_picture(record):
+            attrs = record.get("attributes") or {}
+            title = str(attrs.get("media_title") or attrs.get("app_name") or activity or "").strip()
+            detail = str(attrs.get("app_name") or activity or "").strip()
+            kind = "activity"
+            artwork = artwork_for_player(record.get("entity_id"))
+        else:
+            kind = "activity"
+            title = str(activity or "")
+            artwork = activity_icon_artwork(activity)
     if not artwork and room_on:
         artwork = activity_icon_artwork(activity)
     return {
