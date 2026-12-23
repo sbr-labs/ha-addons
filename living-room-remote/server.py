@@ -351,21 +351,37 @@ def ha_headers():
     return {"Authorization": "Bearer " + _secrets["ha_token"]}
 
 
+_alive_cache = {"at": 0.0, "alive": False, "version": {}}
+_dock_cache = {}
+
+
 def remote_alive():
     if not REMOTE:
         return False, {}
-    status, body = http_json("GET", f"http://{REMOTE}/api/pub/version", timeout=2)
-    return status == 200, body if isinstance(body, dict) else {}
+    now = time.time()
+    if now - _alive_cache["at"] < 4:
+        return _alive_cache["alive"], _alive_cache["version"]
+    status, body = http_json("GET", f"http://{REMOTE}/api/pub/version", timeout=0.4)
+    alive = status == 200
+    version = body if isinstance(body, dict) else {}
+    _alive_cache.update({"at": now, "alive": alive, "version": version})
+    return alive, version
 
 
 def dock_alive(host):
     if not host:
         return False
+    now = time.time()
+    cached = _dock_cache.get(host)
+    if cached and now - cached[0] < 4:
+        return cached[1]
     try:
-        socket.create_connection((host, 80), timeout=1.5).close()
-        return True
+        socket.create_connection((host, 80), timeout=0.4).close()
+        alive = True
     except Exception:
-        return False
+        alive = False
+    _dock_cache[host] = (now, alive)
+    return alive
 
 
 def ha_state(entity_id):

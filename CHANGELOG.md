@@ -4,6 +4,13 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.5] - 2026-12-23
+
+### Fixed
+- Button commands no longer wait for the sleeping remote to time out on every
+  tap. The add-on reuses a recent awake check, so volume and other commands
+  answer promptly.
+
 ## Living Room Remote [1.0.4] - 2026-12-23
 
 ### Changed

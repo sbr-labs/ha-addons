@@ -1,5 +1,5 @@
 name: Living Room Remote
-version: "1.0.4"
+version: "1.0.5"
 slug: living_room_remote
 description: Primary home server for the Living Room phone page and the Universal Remote 3 app. Talks to the Remote 3 while it is awake, and uses Home Assistant and the dock assigned on the Remote 3 when it is asleep. A second home server on port 8793 can stay as the backup.
 url: https://github.com/sbr-labs/ha-addons
