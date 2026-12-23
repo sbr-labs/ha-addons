@@ -62,6 +62,25 @@ versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## PS5 Control
 
+## [0.5.15] - 2026-12-23
+
+### Fixed
+- PlayStation status checks no longer block the control service. A slow
+  PlayStation discovery used to stall every request, including the health
+  check, so Remote 3 and the phone could not send buttons.
+- A Remote Play connect that never finishes now times out instead of
+  holding the session lock.
+- If the service event loop stops, the process exits. The add-on watchdog
+  is already on, and Supervisor restarts the service from the health check.
+  A restart does not open a Remote Play session while the PlayStation is
+  already on, and it does not put the PlayStation into standby.
+
+## [0.5.14] - 2026-12-23
+
+### Fixed
+- A Remote Play session that is connected but not ready for buttons is
+  rebuilt before a press is accepted.
+
 ## [0.5.13] - 2026-12-21
 
 ### Added
