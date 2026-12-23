@@ -4,6 +4,12 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.14] - 2026-12-23
+
+### Fixed
+- When two activities share a name, the phone follows the one that is on,
+  including its buttons and now-playing info.
+
 ## Living Room Remote [1.0.13] - 2026-12-23
 
 ### Fixed

@@ -336,11 +336,29 @@ def activity_icon_artwork(name):
     return cache_remote_icon(icon) if icon else ""
 
 
+def activity_choice_label(cache, entity_id="", name=""):
+    seen = {}
+    for item in cache.get("activities") or []:
+        item_name = item.get("name") or ""
+        seen[item_name] = seen.get(item_name, 0) + 1
+        label = item_name if seen[item_name] == 1 else f"{item_name} {seen[item_name]}"
+        if entity_id and item.get("entity_id") == entity_id:
+            return label
+        if not entity_id and name and item_name == name and seen[item_name] == 1:
+            return label
+    return name or ""
+
+
 def current_artwork(cache, alive):
+    entity_id = shown_activity_id(cache, alive)
     name = shown_activity(cache, alive) or ""
     icon = ""
     for item in cache.get("activities") or []:
-        if item.get("name") == name:
+        if entity_id and item.get("entity_id") == entity_id:
+            icon = item.get("icon") or ""
+            name = item.get("name") or name
+            break
+        if not entity_id and item.get("name") == name:
             icon = item.get("icon") or ""
             break
     return activity_artwork(name, icon)
@@ -1258,7 +1276,7 @@ def activity_choices(cache):
         seen[name] = seen.get(name, 0) + 1
         label = name if seen[name] == 1 else f"{name} {seen[name]}"
         items.append({
-            "name": name,
+            "name": label,
             "label": label,
             "entity_id": item.get("entity_id") or "",
             "icon": item.get("icon") or "",
@@ -2121,7 +2139,8 @@ def status_payload():
     return {
         "remote_awake": alive,
         "firmware": (version or {}).get("os"),
-        "activity": shown_activity(cache, alive),
+        "activity": activity_choice_label(cache, shown_activity_id(cache, alive), shown_activity(cache, alive) or ""),
+        "activity_id": shown_activity_id(cache, alive),
         "artwork": current_artwork(cache, alive),
         "now_playing": now_playing_payload(shown_activity(cache, alive), shown_activity_id(cache, alive)),
         "activities": activity_choices(cache),
@@ -2179,12 +2198,14 @@ class Handler(BaseHTTPRequestHandler):
             cache = read_json(CACHE, {})
             alive, _version = remote_alive()
             activity = shown_activity(cache, alive)
+            activity_id = shown_activity_id(cache, alive)
             self._send(200, {
                 "ok": True,
                 "remote_awake": alive,
-                "activity": activity,
+                "activity": activity_choice_label(cache, activity_id, activity or ""),
+                "activity_id": activity_id,
                 "artwork": current_artwork(cache, alive),
-                "now_playing": now_playing_payload(activity, shown_activity_id(cache, alive)),
+                "now_playing": now_playing_payload(activity, activity_id),
                 "activities": [],
                 "lights": [],
             })

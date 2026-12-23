@@ -112,6 +112,7 @@
     const irNote = document.getElementById('irNote');
     let remoteAwake = false;
     let currentActivity = '';
+    let currentActivityId = '';
     let sending = Promise.resolve();
     let chosenByUser = false;
     let loadedEntity = '';
@@ -291,6 +292,7 @@
       learnedReady = !!data.learned_ir_cached;
       applyLayout(data.layout || {});
       currentActivity = data.activity || '';
+      currentActivityId = data.activity_id || '';
       statusEl.innerHTML = (remoteAwake ? '<span class="ok">Remote awake</span>' : '<span class="bad">Remote off</span>') + '<br>' + (currentActivity && currentActivity !== 'Power Off' ? currentActivity + ' on' : 'No activity on');
       const choices = [...(data.activities || [])].sort((a, b) => (a.name === 'Sky Q' ? 0 : 1) - (b.name === 'Sky Q' ? 0 : 1));
       const ids = choices.map(item => item.entity_id || item).join('|');
@@ -303,7 +305,7 @@
           activityEl.appendChild(option);
         });
       }
-      const current = choices.find(item => (item.name || item) === currentActivity);
+      const current = choices.find(item => currentActivityId && (item.entity_id || item) === currentActivityId) || choices.find(item => (item.name || item) === currentActivity || (item.label || '') === currentActivity);
       if (!chosenByUser && current) activityEl.value = current.entity_id || current;
       if (activityEl.value && activityEl.value !== loadedEntity) loadControls(activityEl.value);
       document.getElementById('startActivity').disabled = !remoteAwake || !activityEl.value;
