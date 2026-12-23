@@ -98,12 +98,10 @@
       <button data-fb="ps5_on">PlayStation on</button>
       <button data-ir="DISPLAY" data-path="handset">Handset display</button>
       <button data-ir="INFO" data-path="handset">Handset info</button>
-      <button data-ir="DISPLAY" data-path="subdock-remote">Sub Dock display</button>
-      <button data-ir="INFO" data-path="subdock-remote">Sub Dock info</button>
-      <button data-ir="DISPLAY" data-path="dock">Sub Dock direct display</button>
-      <button data-ir="INFO" data-path="dock">Sub Dock direct info</button>
-      <button disabled>TV Dock display</button>
-      <button disabled>TV Dock info</button>
+      <button data-ir="DISPLAY" data-path="subdock-remote">Dock remote display</button>
+      <button data-ir="INFO" data-path="subdock-remote">Dock remote info</button>
+      <button data-ir="DISPLAY" data-path="dock">Dock direct display</button>
+      <button data-ir="INFO" data-path="dock">Dock direct info</button>
     </div>
     <p class="note" id="devices"></p>
     <p class="blocked" id="irNote"></p>
@@ -185,6 +183,18 @@
     function makeButton(item) {
       const btn = document.createElement('button');
       btn.textContent = item.label;
+      if (item.artwork) {
+        const image = document.createElement('img');
+        image.src = '/api/artwork?id=' + encodeURIComponent(item.artwork);
+        image.alt = '';
+        image.style.width = '28px';
+        image.style.height = '28px';
+        image.style.objectFit = 'contain';
+        image.style.marginRight = '6px';
+        btn.textContent = '';
+        btn.appendChild(image);
+        btn.appendChild(document.createTextNode(item.label));
+      }
       btn.dataset.slot = item.label;
       if (dpadLabels.includes(item.label)) btn.classList.add('round');
       btn.disabled = !remoteAwake;
@@ -195,7 +205,7 @@
     function render(data) {
       remoteAwake = !!data.remote_awake;
       currentActivity = data.activity || '';
-      statusEl.innerHTML = (remoteAwake ? '<span class="ok">Remote awake</span>' : '<span class="bad">Remote off</span>') + '<br>' + (currentActivity || 'No activity');
+      statusEl.innerHTML = (remoteAwake ? '<span class="ok">Remote awake</span>' : '<span class="bad">Remote off</span>') + '<br>' + (currentActivity && currentActivity !== 'Power Off' ? currentActivity + ' on' : 'No activity on');
       const choices = [...(data.activities || [])].sort((a, b) => (a.name === 'Sky Q' ? 0 : 1) - (b.name === 'Sky Q' ? 0 : 1));
       const ids = choices.map(item => item.entity_id || item).join('|');
       if ([...activityEl.options].map(option => option.value).join('|') !== ids) {
@@ -236,7 +246,8 @@
       }).join('. ') + '.';
       const blockers = data.blockers || {};
       irNote.textContent = [blockers.handset, blockers.tv_dock, blockers.panasonic3, blockers.sub_dock].filter(Boolean).join(' ');
-      const docks = 'Sub Dock ' + (data.sub_dock ? 'answered' : 'no answer') + '. TV Dock ' + (data.tv_dock ? 'answered' : 'offline') + '.';
+      const dockStates = data.docks || [];
+      const docks = dockStates.length ? dockStates.map((dock, index) => 'Dock ' + (index + 1) + ' ' + (dock.answered ? 'answered' : 'no answer')).join('. ') + '.' : 'No docks configured.';
       statusEl.title = docks + ' ' + (data.sync_note || '');
     }
 

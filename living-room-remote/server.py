@@ -25,11 +25,31 @@ CACHE = DATA / "cache.json"
 CONTROLS_CACHE = DATA / "controls-cache.json"
 IR_CACHE = DATA / "ir-cache.json"
 STATE = DATA / "pending.json"
+ARTWORK = DATA / "artwork"
+ARTWORK_ID = __import__("re").compile(r"^[A-Za-z0-9._-]{1,180}$")
 HOST = "0.0.0.0"
 PORT = int(os.environ.get("LISTEN_PORT") or "8793")
 REMOTE = os.environ.get("REMOTE_HOST") or ""
-SUB_DOCK = os.environ.get("SUB_DOCK_HOST") or ""
-TV_DOCK = os.environ.get("TV_DOCK_HOST") or ""
+def configured_docks():
+    raw = os.environ.get("DOCKS") or "[]"
+    try:
+        items = json.loads(raw)
+    except Exception:
+        items = []
+    docks = []
+    if isinstance(items, list):
+        for item in items:
+            host = str(item or "").strip()
+            if host and host not in docks:
+                docks.append(host)
+    for key in ("SUB_DOCK_HOST", "TV_DOCK_HOST"):
+        host = (os.environ.get(key) or "").strip()
+        if host and host not in docks:
+            docks.append(host)
+    return docks
+
+
+DOCKS = configured_docks()
 REMOTE_MAC = os.environ.get("REMOTE_MAC") or ""
 UB820_REMOTE = os.environ.get("UB820_REMOTE") or ""
 PANASONIC3_REMOTE = os.environ.get("PANASONIC3_REMOTE") or ""
@@ -104,7 +124,7 @@ OFF_COMMANDS = {
 }
 
 _lock = threading.Lock()
-_secrets = {"ha_url": "", "ha_token": "", "remote_key": "", "sub_password": ""}
+_secrets = {"ha_url": "", "ha_token": "", "remote_key": "", "dock_passwords": []}
 
 
 def _config_entries_path():
@@ -134,16 +154,147 @@ def _load_remote_secrets():
         raise FileNotFoundError("Home Assistant config entries are not mounted")
     data = json.loads(path.read_text())
     entry = next(e for e in data["data"]["entries"] if e.get("domain") == "unfoldedcircle")
-    docks = {}
+    passwords = []
     for sub in entry.get("subentries") or []:
         item = sub.get("data") or {}
-        docks[item.get("name")] = item.get("password") or ""
+        password = item.get("password") or ""
+        if password and password not in passwords:
+            passwords.append(password)
     _secrets["remote_key"] = entry.get("data", {}).get("apiKey") or ""
-    _secrets["sub_password"] = docks.get("Sub Dock") or ""
+    _secrets["dock_passwords"] = passwords
+
+
+def artwork_paths(artwork_id):
+    if not artwork_id or not ARTWORK_ID.match(artwork_id):
+        return None, None
+    return ARTWORK / (artwork_id + ".img"), ARTWORK / (artwork_id + ".type")
+
+
+def artwork_ready(artwork_id):
+    image, _kind = artwork_paths(artwork_id)
+    return bool(image and image.is_file() and image.stat().st_size > 0)
+
+
+def save_artwork(artwork_id, payload, content_type):
+    image, kind = artwork_paths(artwork_id)
+    if not image or not payload or len(payload) > 2_000_000:
+        return False
+    ARTWORK.mkdir(parents=True, exist_ok=True)
+    image.write_bytes(payload)
+    kind.write_text(content_type.split(";")[0].strip() or "application/octet-stream")
+    return True
+
+
+def icon_artwork_id(icon):
+    icon = str(icon or "")
+    if icon.startswith("custom:"):
+        return "custom-" + icon.split(":", 1)[1]
+    if icon.startswith("ctv:"):
+        return "ctv-" + icon.split(":", 1)[1]
+    return ""
+
+
+def cache_remote_icon(icon):
+    artwork_id = icon_artwork_id(icon)
+    if not artwork_id or artwork_ready(artwork_id):
+        return artwork_id if artwork_ready(artwork_id) else ""
+    alive, _version = remote_alive()
+    if not alive or not REMOTE:
+        return ""
+    name = icon.split(":", 1)[1]
+    kinds = ("Icon", "TvChannelIcon") if icon.startswith("custom:") else ("TvChannelIcon", "Icon")
+    for kind in kinds:
+        status, payload, content_type = http_bytes(
+            f"http://{REMOTE}/api/resources/{kind}/{quote(name, safe='')}",
+            headers=remote_headers(),
+        )
+        if status == 200 and payload and content_type.startswith("image/"):
+            save_artwork(artwork_id, payload, content_type)
+            return artwork_id
+    return ""
+
+
+def ha_picture_url(entity_id):
+    if not entity_id or not _secrets.get("ha_url"):
+        return ""
+    status, body = http_json(
+        "GET",
+        f"{_secrets['ha_url']}/api/states/{entity_id}",
+        headers=ha_headers(),
+        timeout=5,
+    )
+    if status != 200 or not isinstance(body, dict):
+        return ""
+    attrs = body.get("attributes") or {}
+    picture = attrs.get("entity_picture_local") or attrs.get("entity_picture") or ""
+    if not picture:
+        return ""
+    if picture.startswith("/"):
+        return _secrets["ha_url"] + picture
+    if picture.startswith("http://") or picture.startswith("https://"):
+        return picture
+    return ""
+
+
+def cache_ha_artwork(artwork_id, entity_id):
+    image, _kind = artwork_paths(artwork_id)
+    if image and image.is_file() and time.time() - image.stat().st_mtime < 30:
+        return artwork_id
+    url = ha_picture_url(entity_id)
+    if not url:
+        return artwork_id if artwork_ready(artwork_id) else ""
+    headers = ha_headers() if url.startswith(_secrets.get("ha_url") or "http://supervisor/core") else {}
+    status, payload, content_type = http_bytes(url, headers=headers)
+    if status == 200 and payload and (content_type.startswith("image/") or payload[:8] == b"\x89PNG\r\n\x1a\n" or payload[:2] == b"\xff\xd8"):
+        save_artwork(artwork_id, payload, content_type if content_type.startswith("image/") else "image/jpeg")
+        return artwork_id
+    return artwork_id if artwork_ready(artwork_id) else ""
+
+
+def activity_player(name):
+    return {
+        "Sky Q": SKY_PLAYER,
+        "Apple TV": APPLETV_PLAYER,
+        "Apple AirPlay": APPLETV_PLAYER,
+        "Blu Ray": BLURAY_PLAYER,
+    }.get(name) or ""
+
+
+def activity_artwork(name, icon=""):
+    remote_id = cache_remote_icon(icon) if icon else ""
+    if remote_id:
+        return remote_id
+    player = activity_player(name)
+    if player:
+        cached = cache_ha_artwork("ha-" + player.replace(".", "-"), player)
+        if cached:
+            return cached
+    return ""
+
+
+def current_artwork(cache, alive):
+    name = shown_activity(cache, alive) or ""
+    icon = ""
+    for item in cache.get("activities") or []:
+        if item.get("name") == name:
+            icon = item.get("icon") or ""
+            break
+    return activity_artwork(name, icon)
+
+
+def read_artwork(artwork_id):
+    image, kind = artwork_paths(artwork_id)
+    if not image or not image.is_file():
+        return None, None
+    content_type = "image/png"
+    if kind and kind.is_file():
+        content_type = kind.read_text().strip() or content_type
+    return image.read_bytes(), content_type
 
 
 def seed_data_files():
     DATA.mkdir(parents=True, exist_ok=True)
+    ARTWORK.mkdir(parents=True, exist_ok=True)
     fallback_path = DATA / "fallback.json"
     if fallback_path.is_file():
         loaded = read_json(fallback_path, {})
@@ -179,6 +330,19 @@ def http_json(method, url, body=None, headers=None, timeout=6):
         return 0, None
 
 
+def http_bytes(url, headers=None, timeout=8):
+    req = urllib.request.Request(url, method="GET")
+    for key, value in (headers or {}).items():
+        req.add_header(key, value)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read(), resp.headers.get("Content-Type") or "application/octet-stream"
+    except urllib.error.HTTPError as err:
+        return err.code, b"", ""
+    except Exception:
+        return 0, b"", ""
+
+
 def remote_headers():
     return {"Authorization": "Bearer " + _secrets["remote_key"]}
 
@@ -187,21 +351,37 @@ def ha_headers():
     return {"Authorization": "Bearer " + _secrets["ha_token"]}
 
 
+_alive_cache = {"at": 0.0, "alive": False, "version": {}}
+_dock_cache = {}
+
+
 def remote_alive():
     if not REMOTE:
         return False, {}
-    status, body = http_json("GET", f"http://{REMOTE}/api/pub/version", timeout=2)
-    return status == 200, body if isinstance(body, dict) else {}
+    now = time.time()
+    if now - _alive_cache["at"] < 10:
+        return _alive_cache["alive"], _alive_cache["version"]
+    status, body = http_json("GET", f"http://{REMOTE}/api/pub/version", timeout=0.4)
+    alive = status == 200
+    version = body if isinstance(body, dict) else {}
+    _alive_cache.update({"at": now, "alive": alive, "version": version})
+    return alive, version
 
 
 def dock_alive(host):
     if not host:
         return False
+    now = time.time()
+    cached = _dock_cache.get(host)
+    if cached and now - cached[0] < 10:
+        return cached[1]
     try:
-        socket.create_connection((host, 80), timeout=1.5).close()
-        return True
+        socket.create_connection((host, 80), timeout=0.4).close()
+        alive = True
     except Exception:
-        return False
+        alive = False
+    _dock_cache[host] = (now, alive)
+    return alive
 
 
 def ha_state(entity_id):
@@ -258,10 +438,14 @@ def refresh_cache():
         name = activity.get("name")
         if isinstance(name, dict):
             name = name.get("en_US") or name.get("en") or next(iter(name.values()), "")
+        icon = activity.get("icon") or ((activity.get("options") or {}).get("icon") if isinstance(activity.get("options"), dict) else "") or ""
+        if icon:
+            cache_remote_icon(icon)
         item = {
             "name": name,
             "entity_id": entity_id,
             "state": ((activity.get("attributes") or {}).get("state") or activity.get("state")),
+            "icon": icon,
         }
         cached["activities"].append(item)
     write_json(CACHE, cached)
@@ -276,7 +460,13 @@ def activity_choices(cache):
         name = item.get("name") or ""
         seen[name] = seen.get(name, 0) + 1
         label = name if seen[name] == 1 else f"{name} {seen[name]}"
-        items.append({"name": name, "label": label, "entity_id": item.get("entity_id") or ""})
+        items.append({
+            "name": name,
+            "label": label,
+            "entity_id": item.get("entity_id") or "",
+            "icon": item.get("icon") or "",
+            "artwork": activity_artwork(name, item.get("icon") or ""),
+        })
     items.sort(key=lambda item: 0 if item.get("name") == "Sky Q" else 1)
     return items
 
@@ -373,7 +563,7 @@ def start_activity(name, entity_id=None):
         results.append(ha_service(domain, action, entity, extra))
     blocked = []
     if name == "Blu Ray":
-        blocked.append("Blu Ray power needs the handset blaster or the TV Dock. This fallback does not send player power.")
+        blocked.append("Blu Ray power needs the handset blaster or a dock. This fallback does not send player power.")
     if name == "PlayStation 5":
         blocked.append("PlayStation navigation needs the remote. This fallback only sets the TV and Denon inputs, and it does not turn the PlayStation off.")
     return {"ok": any(results) if results else False, "path": "fallback", "steps_ok": sum(1 for item in results if item), "blocked": blocked}
@@ -691,7 +881,15 @@ def fetch_activity_controls(entity_id):
                     continue
                 if command_turns_playstation_off(command.get("entity_id"), cmd, command.get("params")):
                     continue
-                items.append({"id": f"page:{page.get('page_id')}:{index}", "label": label, "repeat": False})
+                if icon:
+                    cache_remote_icon(icon)
+                items.append({
+                    "id": f"page:{page.get('page_id')}:{index}",
+                    "label": label,
+                    "repeat": False,
+                    "icon": icon,
+                    "artwork": icon_artwork_id(icon) if artwork_ready(icon_artwork_id(icon)) else "",
+                })
             if items:
                 pages.append({"name": pname, "items": items})
     stop = None
@@ -852,8 +1050,9 @@ def send_remote_ir(remote_id, command):
 def dock_ir(command):
     if command not in SAFE_IR:
         return {"ok": False, "error": "That Blu Ray command is not sent from this page."}
-    if not dock_alive(SUB_DOCK):
-        return {"ok": False, "error": "Sub Dock did not answer."}
+    hosts = [host for host in DOCKS if dock_alive(host)]
+    if not hosts:
+        return {"ok": False, "error": "No configured dock answered."}
     cache = read_json(IR_CACHE, {})
     code = (cache.get("learned") or {}).get(command)
     if not code or not code.get("value"):
@@ -867,13 +1066,13 @@ def dock_ir(command):
     except Exception:
         return {"ok": False, "error": "Dock client is unavailable."}
 
-    async def send():
-        uri = f"ws://{SUB_DOCK}/ws"
+    async def send(host, password):
+        uri = f"ws://{host}/ws"
         async with websockets.connect(uri, open_timeout=4, close_timeout=2) as ws:
             hello = json.loads(await asyncio.wait_for(ws.recv(), timeout=4))
             if hello.get("type") != "auth_required":
                 return False, "no greeting"
-            await ws.send(json.dumps({"type": "auth", "token": _secrets["sub_password"]}))
+            await ws.send(json.dumps({"type": "auth", "token": password}))
             auth = json.loads(await asyncio.wait_for(ws.recv(), timeout=4))
             if auth.get("code") != 200:
                 return False, "auth"
@@ -889,16 +1088,23 @@ def dock_ir(command):
             reply = json.loads(await asyncio.wait_for(ws.recv(), timeout=4))
             return reply.get("code") in (200, 202), str(reply.get("code"))
 
-    try:
-        ok, detail = asyncio.run(send())
-    except Exception:
-        ok, detail = False, "error"
+    ok, detail = False, "error"
+    for host in hosts:
+        for password in _secrets.get("dock_passwords") or [""]:
+            try:
+                ok, detail = asyncio.run(send(host, password))
+            except Exception:
+                ok, detail = False, "error"
+            if ok:
+                break
+        if ok:
+            break
     return {
         "ok": ok,
         "note": (
-            "Sub Dock sent the cached learned command on its internal blasters."
+            "A dock sent the cached learned command on its internal blasters."
             if ok
-            else "Sub Dock did not send. Learned Blu Ray commands normally leave the handset blaster."
+            else "The dock did not send. Learned Blu Ray commands normally leave the handset blaster."
         ),
         "detail": detail if not ok else "sent",
     }
@@ -959,8 +1165,8 @@ def status_payload():
     for entity, label in LIGHTS:
         state = ha_state(entity)
         lights.append({"id": entity, "label": label, "state": None if not state or entity.startswith("scene.") else state.get("state")})
-    sub = dock_alive(SUB_DOCK)
-    tv = dock_alive(TV_DOCK)
+    dock_states = [dock_alive(host) for host in DOCKS]
+    any_dock = any(dock_states)
     learned_ready = bool((ir_cache.get("learned") or {}).get("DISPLAY"))
     if alive:
         prefetch_activity_controls(cache)
@@ -968,10 +1174,12 @@ def status_payload():
         "remote_awake": alive,
         "firmware": (version or {}).get("os"),
         "activity": shown_activity(cache, alive),
+        "artwork": current_artwork(cache, alive),
         "activities": activity_choices(cache),
         "pending": pending,
-        "sub_dock": sub,
-        "tv_dock": tv,
+        "sub_dock": any_dock,
+        "tv_dock": any_dock,
+        "docks": [{"answered": state} for state in dock_states],
         "learned_ir_cached": learned_ready,
         "panasonic3_commands": ir_cache.get("panasonic3_commands") or [],
         "devices": {
@@ -986,9 +1194,9 @@ def status_payload():
         "sync_note": "Firmware 2.9.13 cannot put the remote on an activity without running that activity again. This page will not do that.",
         "blockers": {
             "handset": "Learned Panasonic UB820 commands normally leave the Remote 3 handset blaster.",
-            "tv_dock": "Panasonic, Panasonic 2, and Panasonic UB820 clone send from the TV Dock. The TV Dock is offline, so those buttons cannot work.",
-            "panasonic3": "Panasonic 3 is assigned to the Sub Dock. The remote lists its command names, but it does not give this page the generic code payloads, so the page cannot replay Panasonic 3 by itself when the remote is off.",
-            "sub_dock": "When the remote is off, the Sub Dock can send a cached learned Display, Info, or cursor command on its internal blasters. External Sub Dock ports are not active.",
+            "tv_dock": "Some Blu-ray remotes send from a dock. If that dock is offline, those buttons cannot work.",
+            "panasonic3": "One Blu-ray remote is assigned to a dock. The remote lists its command names, but it does not give this page the generic code payloads, so the page cannot replay that remote by itself when the remote is off.",
+            "sub_dock": "When the remote is off, a configured dock can send a cached learned Display, Info, or cursor command on its internal blasters. External dock ports are not active.",
         },
     }
 
@@ -1019,6 +1227,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/power":
             self._send(200, power_plan())
+            return
+        if path == "/api/artwork":
+            query = urlparse(self.path).query
+            artwork_id = ""
+            for part in query.split("&"):
+                if part.startswith("id="):
+                    artwork_id = unquote(part.split("=", 1)[1])
+            payload, content_type = read_artwork(artwork_id)
+            if not payload:
+                self._send(404, {"error": "not found"})
+                return
+            self._send(200, payload, content_type)
             return
         if path == "/api/controls":
             query = urlparse(self.path).query
@@ -1134,19 +1354,54 @@ def fallback(body):
     return {"ok": False, "error": "Unknown fallback action"}
 
 
+def local_ipv4():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("1.1.1.1", 80))
+        return sock.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+def advertise_mdns():
+    try:
+        from zeroconf import ServiceInfo, Zeroconf
+    except Exception:
+        log("mdns unavailable")
+        return None
+    role = os.environ.get("MDNS_ROLE") or "primary"
+    name = "Living Room Remote" if role == "primary" else "Living Room Remote Backup"
+    address = local_ipv4()
+    info = ServiceInfo(
+        "_livingroom._tcp.local.",
+        f"{name}._livingroom._tcp.local.",
+        addresses=[socket.inet_aton(address)],
+        port=PORT,
+        properties={"role": role},
+        server=f"{socket.gethostname().split('.')[0]}.local.",
+    )
+    zeroconf = Zeroconf()
+    zeroconf.register_service(info)
+    log("mdns advertised")
+    return zeroconf
+
+
 def main():
     seed_data_files()
     _load_ha()
     try:
         _load_remote_secrets()
         remote_ready = bool(_secrets["remote_key"])
-        dock_ready = bool(_secrets["sub_password"])
+        dock_ready = bool(_secrets["dock_passwords"])
         log("remote credentials loaded" if remote_ready else "remote credentials unavailable")
-        log("sub dock credentials loaded" if dock_ready else "sub dock credentials unavailable")
+        log("dock credentials loaded" if dock_ready else "dock credentials unavailable")
     except Exception:
         log("remote credentials unavailable")
     log("home assistant token loaded" if _secrets["ha_token"] else "home assistant token unavailable")
     server = ThreadingHTTPServer((HOST, PORT), Handler)
+    advertise_mdns()
     log(f"listening on {PORT}")
     server.serve_forever()
 

@@ -2,12 +2,9 @@ configuration:
   remote_host:
     name: Remote 3 IP address
     description: LAN IP of the Unfolded Circle Remote 3 on this home network.
-  sub_dock_host:
-    name: Sub Dock IP address
-    description: LAN IP of the Sub Dock used when the remote is asleep.
-  tv_dock_host:
-    name: TV Dock IP address
-    description: LAN IP of the TV Dock, if one is used.
+  docks:
+    name: Dock addresses
+    description: LAN addresses of the docks used when the remote is asleep. Add another dock if this home has more than one.
   remote_mac:
     name: Remote 3 MAC address
     description: MAC address used for the wake packet.
@@ -51,8 +48,8 @@ configuration:
     name: Learned Blu-ray remote entity
     description: Unfolded Circle remote entity for the learned Blu-ray handset commands.
   panasonic3_remote:
-    name: Sub Dock Blu-ray remote entity
-    description: Unfolded Circle remote entity assigned to the Sub Dock.
+    name: Dock Blu-ray remote entity
+    description: Unfolded Circle remote entity assigned to a dock.
   panasonic3_codeset:
     name: Generic Blu-ray codeset
     description: Manufacturer codeset id used only to list generic command names.

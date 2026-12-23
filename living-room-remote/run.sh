@@ -15,9 +15,14 @@ opt() {
 }
 
 REMOTE_HOST=$(opt remote_host)
-SUB_DOCK_HOST=$(opt sub_dock_host)
-TV_DOCK_HOST=$(opt tv_dock_host)
 REMOTE_MAC=$(opt remote_mac)
+DOCKS=$(jq -c '
+  if (.docks | type) == "array" and (.docks | length) > 0 then
+    [.docks[] | select(type == "string" and length > 0)]
+  else
+    [ (.sub_dock_host // ""), (.tv_dock_host // "") | select(length > 0) ]
+  end
+' "$CONFIG_FILE")
 LISTEN_PORT=$(jq -r '.listen_port // 8793' "$CONFIG_FILE")
 LOG_LEVEL=$(jq -r '.log_level // "INFO"' "$CONFIG_FILE")
 LIVING_ROOM_SELECT=$(opt living_room_select)
@@ -40,7 +45,7 @@ if [[ -z "$REMOTE_HOST" ]]; then
   echo "WARNING: remote_host is blank. Set the Remote 3 LAN address in the Configuration tab."
 fi
 
-export REMOTE_HOST SUB_DOCK_HOST TV_DOCK_HOST REMOTE_MAC LISTEN_PORT LOG_LEVEL
+export REMOTE_HOST DOCKS REMOTE_MAC LISTEN_PORT LOG_LEVEL
 export LIVING_ROOM_SELECT LG_PLAYER DENON_PLAYER SKY_PLAYER APPLETV_PLAYER APPLETV_REMOTE
 export PS5_SWITCH BLURAY_PLAYER LG_SCREEN_ON LG_SCREEN_OFF LG_UC_PLAYER
 export UB820_REMOTE PANASONIC3_REMOTE PANASONIC3_CODESET LIGHTS

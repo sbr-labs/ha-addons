@@ -13,13 +13,7 @@ The add-on reads Home Assistant and Unfolded Circle credentials from the Home As
 
 ## App Settings
 
-In Universal Remote 3, tap Settings and enter:
-
-```
-http://<home-assistant-lan-ip>:8793
-```
-
-If Home Assistant is unavailable, use the backup home server address instead.
+Universal Remote 3 finds this add-on on the home network. If discovery fails, open Settings and enter the server address. If Home Assistant is unavailable, the app uses the backup server when that server is advertised.
 
 ## Fallback
 

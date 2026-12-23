@@ -4,6 +4,35 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.6] - 2026-12-23
+
+### Added
+- The add-on advertises the Living Room Remote server on the local network so
+  the app can find it without a saved address. Home Assistant is advertised as
+  the primary server.
+
+## Living Room Remote [1.0.5] - 2026-12-23
+
+### Fixed
+- Button commands no longer wait for the sleeping remote to time out on every
+  tap. The add-on reuses a recent awake check, so volume and other commands
+  answer promptly.
+
+## Living Room Remote [1.0.4] - 2026-12-23
+
+### Changed
+- Configuration now lists dock addresses as generic dock entries. Another dock
+  can be added when needed. Existing dock addresses stay in the private
+  Configuration and are not stored in this repository.
+
+## Living Room Remote [1.0.3] - 2026-12-23
+
+### Added
+- The add-on serves activity and button artwork from the Remote 3 when the
+  remote can provide it, and from Home Assistant when a media player has a
+  picture. The phone and the app load that artwork from this add-on. Home
+  Assistant picture tokens stay on the server.
+
 ## Living Room Remote [1.0.2] - 2026-12-23
 
 ### Fixed
