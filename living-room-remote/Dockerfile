@@ -1,0 +1,17 @@
+ARG BUILD_FROM=python:3.12-slim
+FROM ${BUILD_FROM}
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      jq \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY server.py index.html run.sh ./
+RUN chmod +x run.sh
+
+ENV PYTHONUNBUFFERED=1
+ENV DATA_DIR=/data
+CMD [ "/app/run.sh" ]
