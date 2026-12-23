@@ -13,28 +13,28 @@ configuration:
     description: Port for the phone page and the Universal Remote 3 app. Default 8793.
   living_room_select:
     name: Living Room activity select
-    description: Home Assistant select entity that reports the current activity.
+    description: Leave blank to detect the living room activity select. To pick a different Home Assistant item, open the add-on web page and tap Edit.
   lg_player:
     name: TV media player
-    description: Home Assistant media player entity for the television.
+    description: Leave blank to detect an LG or webOS television. To pick a different Home Assistant item, open the add-on web page and tap Edit.
   denon_player:
     name: AVR media player
-    description: Home Assistant media player entity used for volume fallback.
+    description: Leave blank to detect a Denon receiver. To pick a different Home Assistant item, open the add-on web page and tap Edit.
   sky_player:
     name: Sky Q media player
-    description: Home Assistant media player entity for Sky Q fallback buttons.
+    description: Leave blank to detect a Sky Q player. To pick a different Home Assistant item, open the add-on web page and tap Edit.
   appletv_player:
     name: Apple TV media player
-    description: Home Assistant media player entity for Apple TV status.
+    description: Leave blank to detect an Apple TV player. To pick a different Home Assistant item, open the add-on web page and tap Edit.
   appletv_remote:
     name: Apple TV remote
-    description: Home Assistant remote entity for Apple TV fallback buttons.
+    description: Leave blank to detect an Apple TV remote. To pick a different Home Assistant item, open the add-on web page and tap Edit.
   ps5_switch:
     name: PlayStation power switch
-    description: Home Assistant switch entity that turns the PlayStation on.
+    description: Leave blank to detect a PlayStation switch or player. To pick a different Home Assistant item, open the add-on web page and tap Edit.
   bluray_player:
     name: Blu-ray media player
-    description: Home Assistant media player entity for Blu-ray status.
+    description: Leave blank to detect a Blu-ray player. To pick a different Home Assistant item, open the add-on web page and tap Edit.
   lg_screen_on:
     name: Screen on button
     description: Home Assistant input_button used to turn the TV screen on while the remote is asleep.

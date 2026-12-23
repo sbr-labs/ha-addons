@@ -578,6 +578,86 @@ def apply_layout(layout):
     return merged
 
 
+DISCOVERY = {
+    "living_room_select": {"domains": ["select", "input_select"], "words": ["living room", "activity"]},
+    "lg_player": {"domains": ["media_player"], "words": ["webos", "lg", "oled"]},
+    "denon_player": {"domains": ["media_player"], "words": ["denon"]},
+    "sky_player": {"domains": ["media_player"], "words": ["sky q", "sky"]},
+    "appletv_player": {"domains": ["media_player"], "words": ["apple tv", "appletv", "atv"]},
+    "appletv_remote": {"domains": ["remote"], "words": ["apple tv", "appletv", "atv"]},
+    "ps5_switch": {"domains": ["switch", "media_player"], "words": ["playstation", "ps5"]},
+    "bluray_player": {"domains": ["media_player"], "words": ["blu-ray", "bluray", "blu ray", "ub820"]},
+    "lg_screen_on": {"domains": ["input_button", "button"], "words": ["screen on"]},
+    "lg_screen_off": {"domains": ["input_button", "button"], "words": ["screen off"]},
+}
+
+
+def _discovery_score(record, words):
+    entity_id = str(record.get("entity_id") or "")
+    attrs = record.get("attributes") or {}
+    name = str(attrs.get("friendly_name") or entity_id).lower()
+    state = str(record.get("state") or "")
+    if state in {"unavailable", "unknown"}:
+        return 0
+    if name.endswith("+") or "music assistant" in name:
+        return 0
+    score = 0
+    for index, word in enumerate(words):
+        if word in name or word in entity_id.lower():
+            score = max(score, 20 - index)
+    return score
+
+
+def _state_rank(state):
+    return {"playing": 5, "paused": 4, "on": 3, "idle": 2, "standby": 1, "off": 1}.get(str(state or ""), 0)
+
+
+def discover_role(role_key, states):
+    rule = DISCOVERY.get(role_key) or {}
+    domains = set(rule.get("domains") or [])
+    words = rule.get("words") or []
+    ranked = []
+    for record in states or []:
+        entity_id = str(record.get("entity_id") or "")
+        domain = entity_id.split(".", 1)[0] if "." in entity_id else ""
+        if domains and domain not in domains:
+            continue
+        score = _discovery_score(record, words)
+        if score <= 0:
+            continue
+        name = str((record.get("attributes") or {}).get("friendly_name") or entity_id)
+        state = str(record.get("state") or "")
+        activity_bonus = 3 if role_key == "living_room_select" and state in ACTIVITIES else 0
+        ranked.append((score + activity_bonus, _state_rank(state), -len(name), entity_id))
+    if not ranked:
+        return ""
+    ranked.sort(reverse=True)
+    best = ranked[0]
+    ties = [item for item in ranked if item[:3] == best[:3]]
+    return best[3] if len(ties) == 1 else ""
+
+
+def fill_missing_roles():
+    layout = dict(_layout or default_layout())
+    roles = dict(layout.get("roles") or {})
+    missing = [key for key in DISCOVERY if not str(roles.get(key) or "").strip()]
+    if not missing:
+        return 0
+    states = ha_states()
+    filled = 0
+    for key in missing:
+        found = discover_role(key, states)
+        if found:
+            roles[key] = found
+            filled += 1
+    if not filled:
+        return 0
+    layout["roles"] = roles
+    save_layout(layout)
+    log(f"filled {filled} missing device choices")
+    return filled
+
+
 def load_layout():
     if LAYOUT.is_file():
         return apply_layout(read_json(LAYOUT, {}))
@@ -1968,6 +2048,10 @@ def advertise_mdns():
 def main():
     seed_data_files()
     _load_ha()
+    try:
+        fill_missing_roles()
+    except Exception:
+        log("device discovery unavailable")
     try:
         _load_remote_secrets()
         remote_ready = bool(_secrets["remote_key"])
