@@ -4,6 +4,12 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.1] - 2026-12-23
+
+### Changed
+- The add-on Info description now says fallback uses Home Assistant and the
+  dock assigned on the Remote 3, not the Sub Dock.
+
 ## Living Room Remote [1.0.0] - 2026-12-23
 
 ### Added

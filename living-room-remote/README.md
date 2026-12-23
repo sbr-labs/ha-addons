@@ -2,7 +2,7 @@
 
 Primary home server for the Living Room phone page and the Universal Remote 3 app.
 
-The page and the app talk to this add-on. They do not call the Remote 3. This add-on talks to the Remote 3 while it is awake. When the remote is asleep or flat, it still shows the last activity and the saved buttons, and it can send some fallback commands through Home Assistant or the Sub Dock.
+The page and the app talk to this add-on. They do not call the Remote 3. This add-on talks to the Remote 3 while it is awake. When the remote is asleep or flat, it still shows the last activity and the saved buttons, and it can send some fallback commands through Home Assistant or the dock assigned on the Remote 3.
 
 A second home server on port `8793` can stay as the backup.
 
