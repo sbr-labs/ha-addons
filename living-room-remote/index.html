@@ -10,9 +10,9 @@
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
     html, body { margin: 0; min-height: 100%; background: #0c0c0d; color: #f5f5f7; font-family: -apple-system, BlinkMacSystemFont, sans-serif; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation; overscroll-behavior: none; }
     button, select, label, summary { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
-    body { padding: calc(12px + env(safe-area-inset-top)) 16px calc(140px + env(safe-area-inset-bottom)); }
+    body { padding: calc(12px + env(safe-area-inset-top)) 16px calc(140px + env(safe-area-inset-bottom)); background: radial-gradient(circle at top, #1a1a1d 0, #0c0c0d 42%); }
     header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 10px; }
-    h1 { font-size: 20px; margin: 0; font-weight: 650; }
+    h1 { font-size: 22px; margin: 0; font-weight: 700; letter-spacing: -0.02em; }
     #status { font-size: 13px; color: #c7c7cc; text-align: right; line-height: 1.3; }
     #editLink { display: inline-block; margin-top: 4px; color: #0a84ff; font-size: 15px; text-decoration: none; }
     .headerMeta { text-align: right; }
@@ -23,8 +23,10 @@
     select { width: 100%; min-height: 52px; border: 0; border-radius: 16px; background: #1c1c1e; color: white; font-size: 18px; padding: 0 14px; margin-bottom: 0; }
     .activityPick { display: grid; grid-template-columns: 1fr 96px; gap: 10px; align-items: stretch; margin-bottom: 8px; }
     #startActivity { background: #0a84ff; }
-    button { min-height: 58px; border: 0; border-radius: 18px; background: #2c2c2e; color: white; font-size: 18px; }
+    button { min-height: 58px; border: 0; border-radius: 18px; background: #242426; color: white; font-size: 17px; font-weight: 650; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.04); }
     button:active, button.held { background: #0a84ff; }
+    .screenRow { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 12px; }
+    .panel { background: #141416; border-radius: 22px; padding: 10px; margin-top: 12px; }
     button:disabled { opacity: 0.4; }
     .pair, .volume, .channels, .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .volume, .channels { grid-template-columns: 1fr 1fr 1fr; margin-top: 12px; }
@@ -46,7 +48,7 @@
     .dpad [data-slot="Right"] { grid-area: right; }
     .dpad [data-slot="Down"] { grid-area: down; }
     .round { border-radius: 999px; }
-    .row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-top: 12px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
     .note { font-size: 13px; color: #d0d0d0; line-height: 1.35; }
     #action { min-height: 1.2em; margin: 10px 0 0; }
     details { margin-top: 16px; background: #161618; border-radius: 16px; padding: 10px 12px 14px; }
@@ -68,6 +70,10 @@
     </div>
   </header>
   <main id="remote">
+  <div class="screenRow" id="screenRow">
+    <button id="screenOn">Screen on</button>
+    <button id="screenOff">Screen off</button>
+  </div>
   <section data-section="activity">
   <label for="activity">Activity</label>
   <div class="activityPick">
@@ -86,7 +92,6 @@
   <div id="activityExtras" data-section="extras"></div>
   <div id="activityPages" data-section="pages"></div>
   <div class="row" data-section="room">
-    <button id="screen">Screen</button>
     <button id="power">Power</button>
     <button id="wake">Wake</button>
   </div>
@@ -398,7 +403,7 @@
         pages.appendChild(grid);
       });
       document.getElementById('volumeRocker').style.display = data.volume ? 'grid' : 'none';
-      document.getElementById('screen').style.display = data.screen ? '' : 'none';
+      document.getElementById('screenRow').style.display = 'grid';
     }
 
     function clock(seconds) {
@@ -455,13 +460,12 @@
     document.querySelectorAll('button[data-btn]').forEach(btn => {
       bindPress(btn, () => sendButton(btn.dataset.btn), btn.dataset.hold === 'btn' || btn.dataset.hold === 'vol');
     });
-    let screenOn = true;
-    document.getElementById('screen').onclick = async () => {
-      const action = screenOn ? 'off' : 'on';
+    async function sendScreen(action) {
       const result = await api('/api/screen', {action});
-      if (result.ok) screenOn = action === 'on';
       show(result.ok ? ('Screen ' + action) : (result.error || 'Screen failed'));
-    };
+    }
+    document.getElementById('screenOn').onclick = () => sendScreen('on');
+    document.getElementById('screenOff').onclick = () => sendScreen('off');
     document.getElementById('power').onclick = async () => {
       const result = await api('/api/power', {});
       show(result.ok ? ('Power off ' + (result.activity || '')) : (result.error || 'Power failed'));

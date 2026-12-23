@@ -1816,7 +1816,7 @@ def fetch_activity_controls(entity_id):
                 if not cmd or cmd in SKIP_COMMANDS or "power-off" in icon:
                     continue
                 label = command_label(item)
-                if not label or label.lower() in ("off", "power off", "power"):
+                if not label or label.lower() in ("off", "power off", "power", "screen on", "screen off"):
                     continue
                 if command_turns_playstation_off(command.get("entity_id"), cmd, command.get("params")):
                     continue
@@ -1842,7 +1842,7 @@ def fetch_activity_controls(entity_id):
     stop = None
     if status == 200 and isinstance(mapping, list):
         stop = next((item for item in mapping if item.get("button") == "STOP"), None)
-    screen = bool(stop and ((stop.get("short_press") or {}).get("cmd_id") == "TURN_SCREEN_ON" or (stop.get("long_press") or {}).get("cmd_id") == "TURN_SCREEN_OFF"))
+    screen = True
     volume = False
     if status == 200 and isinstance(mapping, list):
         volume = any(item.get("button") in ("VOLUME_UP", "VOLUME_DOWN") and (item.get("short_press") or {}).get("cmd_id") for item in mapping)
