@@ -1276,7 +1276,15 @@ def fetch_activity_controls(entity_id):
                     "artwork": icon_artwork_id(icon) if artwork_ready(icon_artwork_id(icon)) else "",
                 })
             if items:
-                pages.append({"name": pname, "items": items})
+                page_name = str(pname or "Controls")
+                if any(existing.get("name") == page_name for existing in pages):
+                    suffix = 2
+                    candidate = f"{page_name} {suffix}"
+                    while any(existing.get("name") == candidate for existing in pages):
+                        suffix += 1
+                        candidate = f"{page_name} {suffix}"
+                    page_name = candidate
+                pages.append({"name": page_name, "items": items})
     stop = None
     if status == 200 and isinstance(mapping, list):
         stop = next((item for item in mapping if item.get("button") == "STOP"), None)
