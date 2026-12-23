@@ -505,7 +505,7 @@ def now_playing_payload(activity):
         if channel or detail:
             kind = "sky"
             title = channel or detail
-            artwork = artwork_for_player(SKY_PLAYER)
+            artwork = sky_channel_artwork(title) or artwork_for_player(SKY_PLAYER)
     elif room_on and music:
         kind = "music"
         title = music["title"]
@@ -834,6 +834,33 @@ def is_screen_stop(item):
 SKIP_COMMANDS = {"media_player.off", "off", "POWER_OFF", "POWER_TOGGLE"}
 
 
+def sky_channel_map():
+    data = read_json(DATA / "sky-channel-map.json", {})
+    return data if isinstance(data, dict) else {}
+
+
+def sky_channel_entry(channel="", command=""):
+    mapping = sky_channel_map()
+    for key in (channel, command):
+        item = mapping.get(str(key or "").strip())
+        if isinstance(item, dict):
+            return item
+    wanted = str(channel or "").strip().lower()
+    if wanted:
+        for key, item in mapping.items():
+            if str(key).strip().lower() == wanted and isinstance(item, dict) and item.get("icon"):
+                return item
+    return {}
+
+
+def sky_channel_artwork(channel):
+    icon = str(sky_channel_entry(channel=channel).get("icon") or "")
+    if not icon:
+        return ""
+    artwork_id = cache_remote_icon(icon)
+    return artwork_id if artwork_id and artwork_ready(artwork_id) else ""
+
+
 def command_label(item):
     text = item.get("text")
     if isinstance(text, dict):
@@ -841,6 +868,9 @@ def command_label(item):
     if text:
         return str(text)
     cmd = ((item.get("command") or {}).get("params") or {}).get("command") or (item.get("command") or {}).get("cmd_id") or ""
+    mapped = str(sky_channel_entry(command=cmd).get("name") or "")
+    if mapped:
+        return mapped
     names = {"red": "Red", "green": "Green", "yellow": "Yellow", "blue": "Blue"}
     if str(cmd).lower() in names:
         return names[str(cmd).lower()]
