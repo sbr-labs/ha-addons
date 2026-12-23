@@ -24,6 +24,12 @@ Set the Remote 3 address and each dock address in the add-on Configuration tab. 
 
 On the home Wi-Fi, open `http://<home-assistant-lan-ip>:8793`.
 
+## Edit the page
+
+The Home Assistant Configuration tab cannot show a live Home Assistant entity picker. Open the phone page, tap **Edit**, choose the devices, lights, buttons, and section order, then tap **Save layout**. The saved layout stays in the add-on data. The first start copies the current Configuration choices into that layout, so an existing setup stays in place until someone saves a change.
+
+The Configuration tab still holds the Remote 3 address, dock addresses, and the first entity values used to seed the page.
+
 The Universal Remote 3 app finds this add-on on the home network. If discovery fails, tap the gear at the top right and enter the server address. If Home Assistant is unavailable, the app uses the backup server when that server is advertised.
 
 ## What it serves
@@ -31,7 +37,11 @@ The Universal Remote 3 app finds this add-on on the home network. If discovery f
 The add-on serves the same API the page and the app already use:
 
 - `GET /` — phone page
+- `GET /edit` — page editor
 - `GET /api/status`
+- `GET /api/setup` — saved layout and role list
+- `GET /api/entities` — Home Assistant items available to pick
+- `POST /api/setup` — save the chosen devices, buttons, and layout
 - `GET /api/controls?entity_id=`
 - `GET /api/artwork?id=` — activity or button artwork, served by this add-on
 - `GET /api/power` — power plan only
@@ -51,6 +61,8 @@ Optional, used for fallback while the remote is asleep:
 - Remote 3 MAC address for the wake packet
 - Home Assistant entity ids for the activity select, TV, AVR, Sky Q, Apple TV, PlayStation, Blu-ray, lights, and screen buttons
 - Unfolded Circle entity ids for Screen and Blu-ray IR
+
+After the add-on is running, use **Edit** on the phone page to pick those Home Assistant items from a list and to change the buttons and layout.
 
 Listen port defaults to `8793`.
 

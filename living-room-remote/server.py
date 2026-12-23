@@ -26,6 +26,7 @@ CACHE = DATA / "cache.json"
 CONTROLS_CACHE = DATA / "controls-cache.json"
 IR_CACHE = DATA / "ir-cache.json"
 STATE = DATA / "pending.json"
+LAYOUT = DATA / "layout.json"
 ARTWORK = DATA / "artwork"
 ARTWORK_ID = __import__("re").compile(r"^[A-Za-z0-9._-]{1,180}$")
 HOST = "0.0.0.0"
@@ -108,6 +109,54 @@ def _parse_lights(raw):
 
 
 LIGHTS = _parse_lights(os.environ.get("LIGHTS") or "")
+LIGHT_WIDE = set()
+
+ROLE_SPECS = [
+    {"key": "living_room_select", "name": "LIVING_ROOM_SELECT", "label": "Activity select", "group": "Room", "domains": ["select", "input_select"]},
+    {"key": "lg_player", "name": "LG_PLAYER", "label": "Television", "group": "Devices", "domains": ["media_player"]},
+    {"key": "denon_player", "name": "DENON_PLAYER", "label": "AVR", "group": "Devices", "domains": ["media_player"]},
+    {"key": "sky_player", "name": "SKY_PLAYER", "label": "Sky Q", "group": "Devices", "domains": ["media_player"]},
+    {"key": "appletv_player", "name": "APPLETV_PLAYER", "label": "Apple TV player", "group": "Devices", "domains": ["media_player"]},
+    {"key": "appletv_remote", "name": "APPLETV_REMOTE", "label": "Apple TV remote", "group": "Devices", "domains": ["remote"]},
+    {"key": "ps5_switch", "name": "PS5_SWITCH", "label": "PlayStation", "group": "Devices", "domains": ["switch", "media_player"]},
+    {"key": "bluray_player", "name": "BLURAY_PLAYER", "label": "Blu-ray player", "group": "Devices", "domains": ["media_player"]},
+    {"key": "lg_screen_on", "name": "LG_SCREEN_ON", "label": "Screen on", "group": "Screen", "domains": ["input_button", "button"]},
+    {"key": "lg_screen_off", "name": "LG_SCREEN_OFF", "label": "Screen off", "group": "Screen", "domains": ["input_button", "button"]},
+    {"key": "lg_uc_player", "name": "LG_UC_PLAYER", "label": "Remote 3 television", "group": "Remote 3", "domains": ["media_player"]},
+    {"key": "ub820_remote", "name": "UB820_REMOTE", "label": "Learned Blu-ray remote", "group": "Remote 3", "domains": ["remote"]},
+    {"key": "panasonic3_remote", "name": "PANASONIC3_REMOTE", "label": "Dock Blu-ray remote", "group": "Remote 3", "domains": ["remote"]},
+]
+SECTION_SPECS = [
+    {"id": "activity", "label": "Activity picker"},
+    {"id": "nav", "label": "Back and Home"},
+    {"id": "dpad", "label": "Direction pad"},
+    {"id": "channels", "label": "Channel buttons"},
+    {"id": "volume", "label": "Volume"},
+    {"id": "extras", "label": "Activity extras"},
+    {"id": "pages", "label": "Activity pages"},
+    {"id": "room", "label": "Screen, Power, and Wake"},
+    {"id": "lights", "label": "Lights"},
+    {"id": "more", "label": "More controls"},
+]
+MORE_SPECS = [
+    {"id": "denon_vol_down", "label": "Denon −", "hold": "fb", "fb": "denon_vol_down"},
+    {"id": "denon_vol_up", "label": "Denon +", "hold": "fb", "fb": "denon_vol_up"},
+    {"id": "denon_mute", "label": "Denon mute", "fb": "denon_mute"},
+    {"id": "lg_info", "label": "LG info", "fb": "lg_info"},
+    {"id": "sky_up", "label": "Sky up", "hold": "sky", "sky": "up"},
+    {"id": "sky_down", "label": "Sky down", "hold": "sky", "sky": "down"},
+    {"id": "sky_select", "label": "Sky OK", "sky": "select"},
+    {"id": "atv_up", "label": "Apple TV up", "hold": "atv", "atv": "up"},
+    {"id": "atv_select", "label": "Apple TV OK", "atv": "select"},
+    {"id": "ps5_on", "label": "PlayStation on", "fb": "ps5_on"},
+    {"id": "handset_display", "label": "Handset display", "ir": "DISPLAY", "path": "handset"},
+    {"id": "handset_info", "label": "Handset info", "ir": "INFO", "path": "handset"},
+    {"id": "subdock_display", "label": "Dock remote display", "ir": "DISPLAY", "path": "subdock-remote"},
+    {"id": "subdock_info", "label": "Dock remote info", "ir": "INFO", "path": "subdock-remote"},
+    {"id": "dock_display", "label": "Dock direct display", "ir": "DISPLAY", "path": "dock"},
+    {"id": "dock_info", "label": "Dock direct info", "ir": "INFO", "path": "dock"},
+]
+_layout = {}
 
 FALLBACK_START = {}
 
@@ -306,6 +355,7 @@ def seed_data_files():
         if isinstance(loaded, dict):
             FALLBACK_START.clear()
             FALLBACK_START.update(loaded)
+    load_layout()
 
 
 def log(message):
@@ -418,6 +468,158 @@ def ha_states():
         timeout=8,
     )
     return body if status == 200 and isinstance(body, list) else []
+
+
+def _clean_text(value, limit=180):
+    return str(value or "").strip()[:limit]
+
+
+def _role_values():
+    return {spec["key"]: globals().get(spec["name"]) or "" for spec in ROLE_SPECS}
+
+
+def default_layout():
+    lights = []
+    for entity, label in LIGHTS:
+        lights.append({
+            "id": entity,
+            "label": label,
+            "wide": label in {"Christmas Tree", "Boost Radiator"},
+        })
+    return {
+        "roles": _role_values(),
+        "codeset": PANASONIC3_CODESET,
+        "lights": lights,
+        "sections": [{"id": spec["id"], "visible": True} for spec in SECTION_SPECS],
+        "more": [{"id": spec["id"], "label": spec["label"], "visible": True} for spec in MORE_SPECS],
+    }
+
+
+def _merge_layout(raw):
+    base = default_layout()
+    if not isinstance(raw, dict):
+        return base
+    roles = dict(base["roles"])
+    incoming_roles = raw.get("roles") if isinstance(raw.get("roles"), dict) else {}
+    for spec in ROLE_SPECS:
+        if spec["key"] in incoming_roles:
+            roles[spec["key"]] = _clean_text(incoming_roles.get(spec["key"]))
+    lights = []
+    incoming_lights = raw.get("lights") if isinstance(raw.get("lights"), list) else None
+    if incoming_lights is None:
+        lights = list(base["lights"])
+    else:
+        for item in incoming_lights:
+            if not isinstance(item, dict):
+                continue
+            entity = _clean_text(item.get("id"))
+            if not entity or "." not in entity:
+                continue
+            label = _clean_text(item.get("label")) or entity
+            lights.append({"id": entity, "label": label, "wide": bool(item.get("wide"))})
+    sections = []
+    seen_sections = set()
+    incoming_sections = raw.get("sections") if isinstance(raw.get("sections"), list) else []
+    known_sections = {spec["id"] for spec in SECTION_SPECS}
+    for item in incoming_sections:
+        if not isinstance(item, dict):
+            continue
+        section_id = _clean_text(item.get("id"), 40)
+        if section_id not in known_sections or section_id in seen_sections:
+            continue
+        seen_sections.add(section_id)
+        sections.append({"id": section_id, "visible": item.get("visible") is not False})
+    for spec in SECTION_SPECS:
+        if spec["id"] not in seen_sections:
+            sections.append({"id": spec["id"], "visible": True})
+    more = []
+    seen_more = set()
+    incoming_more = raw.get("more") if isinstance(raw.get("more"), list) else []
+    known_more = {spec["id"]: spec for spec in MORE_SPECS}
+    for item in incoming_more:
+        if not isinstance(item, dict):
+            continue
+        button_id = _clean_text(item.get("id"), 40)
+        spec = known_more.get(button_id)
+        if not spec or button_id in seen_more:
+            continue
+        seen_more.add(button_id)
+        more.append({
+            "id": button_id,
+            "label": _clean_text(item.get("label"), 40) or spec["label"],
+            "visible": item.get("visible") is not False,
+        })
+    for spec in MORE_SPECS:
+        if spec["id"] not in seen_more:
+            more.append({"id": spec["id"], "label": spec["label"], "visible": True})
+    codeset = _clean_text(raw.get("codeset"), 80) if "codeset" in raw else base["codeset"]
+    return {"roles": roles, "codeset": codeset, "lights": lights, "sections": sections, "more": more}
+
+
+def apply_layout(layout):
+    global LIGHTS, LIGHT_WIDE, PANASONIC3_CODESET, _layout
+    merged = _merge_layout(layout)
+    for spec in ROLE_SPECS:
+        globals()[spec["name"]] = merged["roles"].get(spec["key"]) or ""
+    PANASONIC3_CODESET = merged.get("codeset") or ""
+    LIGHTS = [(item["id"], item["label"]) for item in merged["lights"]]
+    LIGHT_WIDE = {item["id"] for item in merged["lights"] if item.get("wide")}
+    _layout = merged
+    return merged
+
+
+def load_layout():
+    if LAYOUT.is_file():
+        return apply_layout(read_json(LAYOUT, {}))
+    layout = apply_layout(default_layout())
+    LAYOUT.write_text(json.dumps(layout, indent=2) + "\n")
+    try:
+        os.chmod(LAYOUT, 0o600)
+    except Exception:
+        pass
+    return layout
+
+
+def save_layout(raw):
+    layout = apply_layout(raw)
+    LAYOUT.write_text(json.dumps(layout, indent=2) + "\n")
+    try:
+        os.chmod(LAYOUT, 0o600)
+    except Exception:
+        pass
+    return layout
+
+
+def public_layout():
+    layout = _layout or default_layout()
+    return {
+        "sections": layout.get("sections") or [],
+        "more": layout.get("more") or [],
+    }
+
+
+def setup_payload():
+    layout = _layout or default_layout()
+    return {
+        "ok": True,
+        "layout": layout,
+        "roles": [{"key": spec["key"], "label": spec["label"], "group": spec["group"], "domains": spec["domains"]} for spec in ROLE_SPECS],
+        "section_choices": SECTION_SPECS,
+        "more_choices": [{"id": spec["id"], "label": spec["label"]} for spec in MORE_SPECS],
+    }
+
+
+def entity_catalog():
+    items = []
+    for record in ha_states():
+        entity_id = _clean_text(record.get("entity_id"))
+        if "." not in entity_id:
+            continue
+        domain = entity_id.split(".", 1)[0]
+        name = _clean_text((record.get("attributes") or {}).get("friendly_name")) or entity_id
+        items.append({"id": entity_id, "name": name, "domain": domain})
+    items.sort(key=lambda item: (item["domain"], item["name"].lower(), item["id"]))
+    return {"ok": True, "entities": items}
 
 
 def volume_percent(value):
@@ -1211,7 +1413,9 @@ def send_screen(turn_on):
         )
         return {"ok": status in (200, 204), "path": "remote", "command": command}
     button = LG_SCREEN_ON if turn_on else LG_SCREEN_OFF
-    return {"ok": ha_service("input_button", "press", button), "path": "home_assistant", "command": command}
+    domain = button.split(".", 1)[0] if "." in button else "input_button"
+    service = "press" if domain in ("input_button", "button") else "turn_on"
+    return {"ok": ha_service(domain, service, button), "path": "home_assistant", "command": command}
 
 
 def send_remote_ir(remote_id, command):
@@ -1347,7 +1551,12 @@ def status_payload():
     lights = []
     for entity, label in LIGHTS:
         state = ha_state(entity)
-        lights.append({"id": entity, "label": label, "state": None if not state or entity.startswith("scene.") else state.get("state")})
+        lights.append({
+            "id": entity,
+            "label": label,
+            "wide": entity in LIGHT_WIDE,
+            "state": None if not state or entity.startswith("scene.") else state.get("state"),
+        })
     dock_states = [dock_alive(host) for host in DOCKS]
     any_dock = any(dock_states)
     learned_ready = bool((ir_cache.get("learned") or {}).get("DISPLAY"))
@@ -1375,6 +1584,7 @@ def status_payload():
             "bluray": ha_state(BLURAY_PLAYER),
         },
         "lights": lights,
+        "layout": public_layout(),
         "sync_note": "Firmware 2.9.13 cannot put the remote on an activity without running that activity again. This page will not do that.",
         "blockers": {
             "handset": "Learned Panasonic UB820 commands normally leave the Remote 3 handset blaster.",
@@ -1446,8 +1656,17 @@ class Handler(BaseHTTPRequestHandler):
                     entity_id = unquote(part.split("=", 1)[1])
             self._send(200, activity_controls(entity_id))
             return
+        if path == "/api/setup":
+            self._send(200, setup_payload())
+            return
+        if path == "/api/entities":
+            self._send(200, entity_catalog())
+            return
         if path in ("/", "/index.html"):
             self._send(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
+            return
+        if path in ("/edit", "/edit.html"):
+            self._send(200, (ROOT / "edit.html").read_bytes(), "text/html; charset=utf-8")
             return
         if path == "/favicon.ico":
             self._send(204, b"", "image/x-icon")
@@ -1457,6 +1676,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         body = self._body()
+        if path == "/api/setup":
+            if not isinstance(body, dict):
+                self._send(400, {"ok": False, "error": "Layout must be an object"})
+                return
+            self._send(200, {"ok": True, "layout": save_layout(body.get("layout") if isinstance(body.get("layout"), dict) else body)})
+            return
         if path == "/api/activity":
             name = body.get("name")
             entity_id = body.get("entity_id")

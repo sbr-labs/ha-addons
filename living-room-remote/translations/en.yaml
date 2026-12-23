@@ -55,7 +55,7 @@ configuration:
     description: Manufacturer codeset id used only to list generic command names.
   lights:
     name: Light buttons
-    description: Semicolon-separated entity|label pairs, in the order the page should show them.
+    description: Semicolon-separated entity|label pairs used to seed the page. After the add-on starts, tap Edit on the phone page to pick lights from Home Assistant.
   log_level:
     name: Log level
     description: Server log verbosity. Set DEBUG only for troubleshooting. Secrets are never logged.
