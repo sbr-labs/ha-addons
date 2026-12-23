@@ -653,6 +653,44 @@ def artwork_for_player(entity_id):
     return versioned
 
 
+def version_artwork(artwork_id):
+    if not artwork_id or not artwork_ready(artwork_id):
+        return ""
+    image, kind_path = artwork_paths(artwork_id)
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()[:12]
+    versioned = f"{artwork_id}-{digest}"
+    if not ARTWORK_ID.match(versioned):
+        return artwork_id
+    versioned_image, _kind = artwork_paths(versioned)
+    if not versioned_image or not versioned_image.is_file() or versioned_image.stat().st_mtime < image.stat().st_mtime:
+        content_type = kind_path.read_text().strip() if kind_path and kind_path.is_file() else "image/jpeg"
+        save_artwork(versioned, image.read_bytes(), content_type or "image/jpeg")
+    return versioned
+
+
+def playstation_service_state():
+    status, body = http_json("GET", "http://127.0.0.1:8456/state", timeout=2)
+    return body if status == 200 and isinstance(body, dict) else {}
+
+
+def cache_playstation_artwork():
+    state = playstation_service_state()
+    image_url = str(state.get("image_url") or "")
+    parsed = urlparse(image_url)
+    path = parsed.path or "/home_image"
+    if not path.startswith("/"):
+        path = "/home_image"
+    query = ("?" + parsed.query) if parsed.query else ""
+    status, payload, content_type = http_bytes("http://127.0.0.1:8456" + path + query, timeout=4)
+    artwork_id = "ps5-now"
+    if status == 200 and payload and (str(content_type).startswith("image/") or payload[:8] == b"\x89PNG\r\n\x1a\n" or payload[:2] == b"\xff\xd8"):
+        save_artwork(artwork_id, payload, content_type if str(content_type).startswith("image/") else "image/png")
+        return version_artwork(artwork_id)
+    if artwork_ready(artwork_id):
+        return version_artwork(artwork_id)
+    return ""
+
+
 def playstation_game(states):
     for item in states:
         entity_id = str(item.get("entity_id") or "")
@@ -702,17 +740,22 @@ def now_playing_payload(activity):
     kind = "off"
     artwork = ""
     states = ha_states() if room_on else []
-    game, _game_entity = playstation_game(states) if room_on else ("", "")
-    music = living_room_music(states) if room_on else None
-    sky = ha_record(SKY_PLAYER) if room_on else None
-    sky_attrs = (sky or {}).get("attributes") or {}
-    apple = ha_record(APPLETV_PLAYER) if room_on else None
-    apple_attrs = (apple or {}).get("attributes") or {}
-    if room_on and activity == "PlayStation 5" and game:
-        kind = "game"
-        title = game
-        detail = "PlayStation 5"
-    elif room_on and (activity == "Sky Q" or str((sky or {}).get("state") or "") == "playing"):
+    if room_on and activity == "PlayStation 5":
+        game, _game_entity = playstation_game(states)
+        service = playstation_service_state()
+        app_name = str(service.get("app") or "").strip()
+        playing = game or app_name
+        if playing and playing.lower() not in {"none", "off", "standby", "unknown", "unavailable", "idle"}:
+            kind = "game"
+            title = playing
+            detail = "PlayStation 5"
+        else:
+            kind = "activity"
+            title = "PlayStation 5"
+        artwork = cache_playstation_artwork()
+    elif room_on and activity == "Sky Q":
+        sky = ha_record(SKY_PLAYER) or {}
+        sky_attrs = sky.get("attributes") or {}
         channel = str(sky_attrs.get("media_channel") or sky_attrs.get("source") or "").strip()
         programme = str(sky_attrs.get("media_series_title") or "").strip()
         media_title = str(sky_attrs.get("media_title") or "").strip()
@@ -724,21 +767,37 @@ def now_playing_payload(activity):
             kind = "sky"
             title = channel or detail
             artwork = artwork_for_player(SKY_PLAYER)
-    elif room_on and music:
-        kind = "music"
-        title = music["title"]
-        detail = music["detail"]
-        artwork = artwork_for_player(music["entity_id"])
-    elif room_on and str((apple or {}).get("state") or "") in {"playing", "paused"}:
+        else:
+            kind = "activity"
+            title = "Sky Q"
+    elif room_on and activity in ("Apple TV", "Apple AirPlay"):
+        apple = ha_record(APPLETV_PLAYER) or {}
+        apple_attrs = apple.get("attributes") or {}
         title = str(apple_attrs.get("media_title") or apple_attrs.get("app_name") or activity or "").strip()
         detail = str(apple_attrs.get("media_artist") or apple_attrs.get("app_name") or "").strip()
-        if title:
+        kind = "activity"
+        if not title:
+            title = str(activity or "")
+        artwork = artwork_for_player(APPLETV_PLAYER)
+    elif room_on and activity == "Blu Ray":
+        player = ha_record(BLURAY_PLAYER) or {}
+        attrs = player.get("attributes") or {}
+        title = str(attrs.get("media_title") or "Blu Ray").strip()
+        kind = "activity"
+        artwork = artwork_for_player(BLURAY_PLAYER)
+    elif room_on and activity in ("HEOS", "Apple AirPlay"):
+        music = living_room_music(states)
+        if music:
+            kind = "music"
+            title = music["title"]
+            detail = music["detail"]
+            artwork = artwork_for_player(music["entity_id"])
+        else:
             kind = "activity"
-            artwork = artwork_for_player(APPLETV_PLAYER)
+            title = str(activity or "")
     elif room_on:
         kind = "activity"
         title = str(activity or "")
-        artwork = current_artwork(read_json(CACHE, {}), True)
     if not artwork and room_on:
         artwork = current_artwork(read_json(CACHE, {}), True)
     return {
