@@ -326,6 +326,16 @@ def activity_artwork(name, icon=""):
     return ""
 
 
+def activity_icon_artwork(name):
+    cache = read_json(CACHE, {})
+    icon = ""
+    for item in cache.get("activities") or []:
+        if item.get("name") == name:
+            icon = item.get("icon") or ""
+            break
+    return cache_remote_icon(icon) if icon else ""
+
+
 def current_artwork(cache, alive):
     name = shown_activity(cache, alive) or ""
     icon = ""
@@ -749,42 +759,58 @@ def now_playing_payload(activity):
             kind = "game"
             title = playing
             detail = "PlayStation 5"
+            artwork = cache_playstation_artwork()
         else:
             kind = "activity"
             title = "PlayStation 5"
-        artwork = cache_playstation_artwork()
+            artwork = activity_icon_artwork(activity)
     elif room_on and activity == "Sky Q":
         sky = ha_record(SKY_PLAYER) or {}
         sky_attrs = sky.get("attributes") or {}
         channel = str(sky_attrs.get("media_channel") or sky_attrs.get("source") or "").strip()
         programme = str(sky_attrs.get("media_series_title") or "").strip()
         media_title = str(sky_attrs.get("media_title") or "").strip()
+        playing = str(sky.get("state") or "") in {"playing", "paused"} and bool(channel or programme or media_title)
         if programme and programme != channel:
             detail = programme
         elif media_title and media_title != channel:
             detail = media_title
-        if channel or detail:
+        if playing:
             kind = "sky"
-            title = channel or detail
+            title = channel or detail or "Sky Q"
             artwork = artwork_for_player(SKY_PLAYER)
         else:
             kind = "activity"
             title = "Sky Q"
+            detail = ""
+            artwork = activity_icon_artwork(activity)
     elif room_on and activity in ("Apple TV", "Apple AirPlay"):
         apple = ha_record(APPLETV_PLAYER) or {}
         apple_attrs = apple.get("attributes") or {}
-        title = str(apple_attrs.get("media_title") or apple_attrs.get("app_name") or activity or "").strip()
+        playing = str(apple.get("state") or "") in {"playing", "paused"}
+        title = str(apple_attrs.get("media_title") or apple_attrs.get("app_name") or "").strip()
         detail = str(apple_attrs.get("media_artist") or apple_attrs.get("app_name") or "").strip()
-        kind = "activity"
-        if not title:
+        if playing and title:
+            kind = "activity"
+            artwork = artwork_for_player(APPLETV_PLAYER)
+        else:
+            kind = "activity"
             title = str(activity or "")
-        artwork = artwork_for_player(APPLETV_PLAYER)
+            detail = ""
+            artwork = activity_icon_artwork(activity)
     elif room_on and activity == "Blu Ray":
         player = ha_record(BLURAY_PLAYER) or {}
         attrs = player.get("attributes") or {}
-        title = str(attrs.get("media_title") or "Blu Ray").strip()
-        kind = "activity"
-        artwork = artwork_for_player(BLURAY_PLAYER)
+        media_title = str(attrs.get("media_title") or "").strip()
+        playing = str(player.get("state") or "") in {"playing", "paused"} and bool(media_title)
+        if playing:
+            kind = "activity"
+            title = media_title
+            artwork = artwork_for_player(BLURAY_PLAYER)
+        else:
+            kind = "activity"
+            title = "Blu Ray"
+            artwork = activity_icon_artwork(activity)
     elif room_on and activity in ("HEOS", "Apple AirPlay"):
         music = living_room_music(states)
         if music:
@@ -795,11 +821,13 @@ def now_playing_payload(activity):
         else:
             kind = "activity"
             title = str(activity or "")
+            artwork = activity_icon_artwork(activity)
     elif room_on:
         kind = "activity"
         title = str(activity or "")
+        artwork = activity_icon_artwork(activity)
     if not artwork and room_on:
-        artwork = current_artwork(read_json(CACHE, {}), True)
+        artwork = activity_icon_artwork(activity)
     return {
         "room_on": room_on,
         "kind": kind,
