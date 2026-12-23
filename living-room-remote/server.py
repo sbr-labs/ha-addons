@@ -162,6 +162,24 @@ FALLBACK_START = {}
 
 
 SAFE_IR = {"DISPLAY", "INFO", "CURSOR_UP", "CURSOR_DOWN", "CURSOR_LEFT", "CURSOR_RIGHT", "CURSOR_ENTER"}
+DOCK_IR = SAFE_IR | {
+    "BACK",
+    "RETURN",
+    "EJECT",
+    "FORWARD",
+    "LANGUAGE",
+    "MENU_DISC",
+    "MENU_HOME",
+    "MENU_POP_UP",
+    "NETFLIX",
+    "PAUSE",
+    "PLAY",
+    "PREVIOUS",
+    "REVERSE",
+    "STOP",
+    "SUBTITLE",
+    "POWER_ON",
+}
 OFF_COMMANDS = {
     "off",
     "toggle",
@@ -1245,6 +1263,12 @@ def send_seek(position, activity_id="", activity_name=""):
                 if send_status in (200, 204):
                     return {"ok": True, "position": target}
     player = activity_player(activity_name)
+    if not player:
+        choice, base_name = activity_choice_for(activity_id, activity_name)
+        if asleep_device(base_name, choice) == "appletv":
+            player = APPLETV_PLAYER
+        elif asleep_device(base_name, choice) == "sky":
+            player = SKY_PLAYER
     if player and ha_service("media_player", "media_seek", player, {"seek_position": target}):
         return {"ok": True, "position": target}
     return {"ok": False, "error": "Seek failed."}
@@ -1417,7 +1441,7 @@ def start_activity(name, entity_id=None):
     if name == "Blu Ray":
         blocked.append("Blu Ray power needs the handset blaster or a dock. This fallback does not send player power.")
     if name == "PlayStation 5":
-        blocked.append("PlayStation navigation needs the remote. This fallback only sets the TV and Denon inputs, and it does not turn the PlayStation off.")
+        blocked.append("PlayStation start only sets the TV and Denon inputs. Direction and playback buttons use PlayStation control. This page does not turn the PlayStation off.")
     return {"ok": any(results) if results else False, "path": "fallback", "steps_ok": sum(1 for item in results if item), "blocked": blocked}
 
 
@@ -1449,7 +1473,13 @@ def send_remote_button(button, press="short_press"):
     if not alive:
         if button in ("VOLUME_UP", "VOLUME_DOWN", "MUTE"):
             return denon_volume(button)
-        return {"ok": False, "error": "Remote is asleep or off. Use the fallback controls."}
+        label = BUTTON_LABELS.get(button)
+        if not label:
+            return {"ok": False, "error": "That button needs the remote awake."}
+        cache = read_json(CACHE, {})
+        name = shown_activity(cache, False) or current_activity(cache) or ""
+        activity = find_activity(cache, name) if name else None
+        return send_asleep_label((activity or {}).get("entity_id") or "", name, label, "button:" + button)
     if button == "POWER":
         return send_power_off()
     press_key = "long_press" if press in ("LONG", "long_press") else "short_press"
@@ -1931,10 +1961,291 @@ def fetch_activity_controls(entity_id):
     }
 
 
+def activity_choice_for(entity_id, name=""):
+    cache = read_json(CACHE, {})
+    seen = {}
+    for item in cache.get("activities") or []:
+        item_name = item.get("name") or ""
+        seen[item_name] = seen.get(item_name, 0) + 1
+        label = item_name if seen[item_name] == 1 else f"{item_name} {seen[item_name]}"
+        if entity_id and item.get("entity_id") == entity_id:
+            return label, item_name
+        if not entity_id and name and item_name == name:
+            return label, item_name
+    return name or "", name or ""
+
+
+def asleep_device(name, choice=""):
+    label = choice or name or ""
+    if name == "PlayStation 5":
+        return "playstation"
+    if name == "Blu Ray":
+        return "bluray"
+    if name in ("Apple TV", "Apple AirPlay", "YouTube", "BBC iPlayer") or label.endswith(" 2"):
+        return "appletv"
+    if name in ("Sky Q", "Netflix", "Prime", "BBC IPlayer", "DAZN", "Disney+", "YouTube TV"):
+        return "sky"
+    if name == "HEOS":
+        return "heos"
+    return ""
+
+
+def normalize_label(label):
+    return str(label or "").strip().replace("−", "-").replace("–", "-").lower()
+
+
+def cached_control_label(entity_id, control_id):
+    cached = cached_activity_controls(entity_id) or {}
+    for item in cached.get("buttons") or []:
+        if item.get("id") == control_id:
+            return item.get("label") or ""
+    for page in cached.get("pages") or []:
+        for item in page.get("items") or []:
+            if item.get("id") == control_id:
+                return item.get("label") or ""
+    if str(control_id).startswith("button:"):
+        button = control_id.split(":", 1)[1]
+        if button.endswith(":long"):
+            button = button[:-5]
+        return BUTTON_LABELS.get(button) or ""
+    return ""
+
+
+def cached_page_name(entity_id, control_id):
+    if not str(control_id).startswith("page:"):
+        return ""
+    cached = cached_activity_controls(entity_id) or {}
+    for page in cached.get("pages") or []:
+        for item in page.get("items") or []:
+            if item.get("id") == control_id:
+                return page.get("name") or ""
+    return ""
+
+
+SKY_LABELS = {
+    "back": "backup",
+    "home": "home",
+    "up": "up",
+    "down": "down",
+    "left": "left",
+    "right": "right",
+    "ok": "select",
+    "menu": "sky",
+    "info": "i",
+    "play": "play",
+    "pause": "pause",
+    "play/pause": "play_pause",
+    "rewind": "rewind",
+    "fast forward": "fastforward",
+    "stop": "stop",
+    "record": "record",
+    "channel +": "channelup",
+    "channel -": "channeldown",
+}
+SKY_COMMANDS = {
+    "up", "down", "left", "right", "select", "backup", "home", "sky", "i",
+    "play", "pause", "rewind", "fastforward", "stop", "record",
+    "channelup", "channeldown", "red", "green", "yellow", "blue",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+}
+APPLE_LABELS = {
+    "back": "menu",
+    "home": "home",
+    "menu": "menu",
+    "up": "up",
+    "down": "down",
+    "left": "left",
+    "right": "right",
+    "ok": "select",
+    "play": "play",
+    "pause": "pause",
+    "play/pause": "play_pause",
+    "previous": "previous",
+    "next": "next",
+    "rewind": "skip_backward",
+    "fast forward": "skip_forward",
+}
+APPLE_COMMANDS = {
+    "up", "down", "left", "right", "select", "menu", "home",
+    "play", "pause", "play_pause", "next", "previous",
+    "skip_forward", "skip_backward", "top_menu",
+}
+PS5_LABELS = {
+    "up": "UP",
+    "down": "DOWN",
+    "left": "LEFT",
+    "right": "RIGHT",
+    "ok": "CROSS",
+    "back": "CIRCLE",
+    "home": "PS",
+    "record": "PS",
+    "ps": "PS",
+    "ps hold": "PS",
+    "menu": "OPTIONS",
+}
+BLURAY_IR = {
+    "back": "RETURN",
+    "home": "MENU_HOME",
+    "up": "CURSOR_UP",
+    "down": "CURSOR_DOWN",
+    "left": "CURSOR_LEFT",
+    "right": "CURSOR_RIGHT",
+    "ok": "CURSOR_ENTER",
+    "play": "PLAY",
+    "pause": "PAUSE",
+    "stop": "STOP",
+    "previous": "PREVIOUS",
+    "prev": "PREVIOUS",
+    "rewind": "REVERSE",
+    "rew": "REVERSE",
+    "fast forward": "FORWARD",
+    "ff": "FORWARD",
+    "eject": "EJECT",
+    "menu": "MENU_DISC",
+    "disc": "MENU_DISC",
+    "popup": "MENU_POP_UP",
+    "info": "INFO",
+    "display": "DISPLAY",
+    "netflix": "NETFLIX",
+    "audio": "LANGUAGE",
+    "sub": "SUBTITLE",
+    "on": "POWER_ON",
+}
+
+
+def send_sky_command(command):
+    if command not in SKY_COMMANDS:
+        return {"ok": False, "error": "Sky command not allowed"}
+    if not SKY_PLAYER:
+        return {"ok": False, "error": "Sky Q is not configured for Home Assistant fallback."}
+    return {
+        "ok": ha_service("media_player", "play_media", SKY_PLAYER, {"media_content_type": "skyq", "media_content_id": command}),
+        "path": "sky",
+    }
+
+
+def send_apple_command(command):
+    if command not in APPLE_COMMANDS:
+        return {"ok": False, "error": "Apple TV command not allowed"}
+    if not APPLETV_REMOTE:
+        return {"ok": False, "error": "Apple TV is not configured for Home Assistant fallback."}
+    return {"ok": ha_service("remote", "send_command", APPLETV_REMOTE, {"command": command}), "path": "appletv"}
+
+
+def send_playstation_button(button, press="short_press"):
+    action = "press" if press in ("LONG", "long_press") else "tap"
+    status, body = http_json(
+        "POST",
+        "http://127.0.0.1:8456/button",
+        {"button": button, "action": action},
+        timeout=16,
+    )
+    ok = status == 200 and isinstance(body, dict) and body.get("ok") is True
+    if ok and action == "press":
+        http_json("POST", "http://127.0.0.1:8456/button", {"button": button, "action": "release"}, timeout=8)
+    if ok:
+        return {"ok": True, "path": "playstation"}
+    return {"ok": False, "error": "PlayStation control did not take that button.", "path": "playstation"}
+
+
+def heos_player():
+    for item in ha_states() or []:
+        entity_id = str(item.get("entity_id") or "")
+        name = str((item.get("attributes") or {}).get("friendly_name") or "")
+        if entity_id.startswith("media_player.") and "heos" in (entity_id + " " + name).lower():
+            return entity_id
+    return ""
+
+
+def send_asleep_label(entity_id, name, label, control_id=""):
+    choice, base_name = activity_choice_for(entity_id, name)
+    device = asleep_device(base_name or name, choice)
+    key = normalize_label(label)
+    page = cached_page_name(entity_id, control_id)
+    press = "long_press" if str(control_id).endswith(":long") or key.endswith(" hold") else "short_press"
+    if not label:
+        return {"ok": False, "error": "That control is not in the saved buttons."}
+    if key in ("off", "power", "power off"):
+        return {"ok": False, "error": "This page does not turn devices off while the remote is asleep."}
+    if device == "playstation":
+        if key == "on":
+            return {"ok": ha_service("switch", "turn_on", PS5_SWITCH), "path": "playstation"}
+        button = PS5_LABELS.get(key)
+        if not button:
+            return {"ok": False, "error": label + " needs the remote awake. PlayStation control has no matching button."}
+        return send_playstation_button(button, press)
+    if device == "sky":
+        command = SKY_LABELS.get(key)
+        if command == "play_pause":
+            state = str((ha_state(SKY_PLAYER) or {}).get("state") or "")
+            command = "pause" if state == "playing" else "play"
+        if command:
+            return send_sky_command(command)
+        if key.isdigit() and len(key) == 1:
+            return send_sky_command(key)
+        if key in ("red", "green", "yellow", "blue"):
+            return send_sky_command(key)
+        if "channel" in page.lower() or sky_channel_entry(label):
+            if SKY_PLAYER and ha_service("media_player", "select_source", SKY_PLAYER, {"source": label}):
+                return {"ok": True, "path": "sky"}
+        if key == "voice":
+            return {"ok": False, "error": "Voice needs the remote awake."}
+        return {"ok": False, "error": label + " needs the remote awake."}
+    if device == "appletv":
+        if key == "stop":
+            if not APPLETV_PLAYER:
+                return {"ok": False, "error": "Apple TV is not configured for Home Assistant fallback."}
+            return {"ok": ha_service("media_player", "media_stop", APPLETV_PLAYER), "path": "appletv"}
+        command = APPLE_LABELS.get(key)
+        if command:
+            return send_apple_command(command)
+        if key.startswith("channel"):
+            return {"ok": False, "error": "Channel buttons need the remote awake on Apple TV."}
+        if key == "voice":
+            return {"ok": False, "error": "Voice needs the remote awake."}
+        return {"ok": False, "error": label + " needs the remote awake."}
+    if device == "bluray":
+        command = BLURAY_IR.get(key)
+        if command:
+            return dock_ir(command)
+        if key.startswith("channel"):
+            return {"ok": False, "error": "Channel buttons need the remote awake on Blu Ray."}
+        return {"ok": False, "error": label + " needs the remote awake."}
+    if device == "heos":
+        player = heos_player()
+        service = {
+            "play/pause": "media_play_pause",
+            "play": "media_play",
+            "pause": "media_pause",
+            "stop": "media_stop",
+            "rewind": "media_previous_track",
+            "previous": "media_previous_track",
+            "fast forward": "media_next_track",
+            "next": "media_next_track",
+        }.get(key)
+        if service and player:
+            return {"ok": ha_service("media_player", service, player), "path": "heos"}
+        if service:
+            return {"ok": False, "error": "No HEOS player was found in Home Assistant."}
+        return {"ok": False, "error": label + " needs the remote awake on HEOS."}
+    if key == "info" and LG_PLAYER:
+        return {"ok": ha_service("webostv", "button", LG_PLAYER, {"button": "INFO"}), "path": "lg"}
+    if name == "Amazon Stick":
+        return {"ok": False, "error": "Amazon Stick has no Home Assistant fallback while the remote is asleep."}
+    return {"ok": False, "error": label + " needs the remote awake."}
+
+
+def send_asleep_control(entity_id, control_id):
+    entity_id = resolve_activity_id(entity_id)
+    name = activity_name_for_id(entity_id)
+    label = cached_control_label(entity_id, control_id)
+    return send_asleep_label(entity_id, name, label, control_id)
+
+
 def send_activity_control(entity_id, control_id):
     alive, _version = remote_alive()
     if not alive:
-        return {"ok": False, "error": "Remote is asleep or off."}
+        return send_asleep_control(entity_id, control_id)
     command = None
     if control_id.startswith("button:"):
         button = control_id.split(":", 1)[1]
@@ -2079,7 +2390,7 @@ def send_remote_ir(remote_id, command):
 
 
 def dock_ir(command):
-    if command not in SAFE_IR:
+    if command not in DOCK_IR:
         return {"ok": False, "error": "That Blu Ray command is not sent from this page."}
     hosts = [host for host in DOCKS if dock_alive(host)]
     if not hosts:
@@ -2235,7 +2546,7 @@ def status_payload():
             "handset": "Learned Panasonic UB820 commands normally leave the Remote 3 handset blaster.",
             "tv_dock": "Some Blu-ray remotes send from a dock. If that dock is offline, those buttons cannot work.",
             "panasonic3": "One Blu-ray remote is assigned to a dock. The remote lists its command names, but it does not give this page the generic code payloads, so the page cannot replay that remote by itself when the remote is off.",
-            "sub_dock": "When the remote is off, a configured dock can send a cached learned Display, Info, or cursor command on its internal blasters. External dock ports are not active.",
+            "sub_dock": "When the remote is off, a configured dock can send a cached learned Blu Ray command on its internal blasters. External dock ports are not active. Power off and power toggle stay blocked.",
         },
     }
 
@@ -2402,14 +2713,12 @@ def fallback(body):
         return {"ok": ha_service("webostv", "button", LG_PLAYER, {"button": "INFO"})}
     if action == "sky":
         command = body.get("command")
-        allowed = {"up", "down", "left", "right", "select", "backup", "play", "pause", "channelup", "channeldown"}
-        if command not in allowed:
+        if command not in SKY_COMMANDS:
             return {"ok": False, "error": "Sky command not allowed"}
         return {"ok": ha_service("media_player", "play_media", SKY_PLAYER, {"media_content_type": "skyq", "media_content_id": command})}
     if action == "appletv":
         command = body.get("command")
-        allowed = {"up", "down", "left", "right", "select", "menu", "home", "play_pause"}
-        if command not in allowed:
+        if command not in APPLE_COMMANDS:
             return {"ok": False, "error": "Apple TV command not allowed"}
         return {"ok": ha_service("remote", "send_command", APPLETV_REMOTE, {"command": command})}
     if action == "light":
