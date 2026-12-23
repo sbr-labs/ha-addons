@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Edit remote</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: #0c0c0d; color: #f5f5f7; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+    body { padding: calc(12px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom)); }
+    header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+    h1 { font-size: 20px; margin: 0; font-weight: 650; }
+    a { color: #0a84ff; text-decoration: none; }
+    p, .note { font-size: 14px; color: #c7c7cc; line-height: 1.4; }
+    h2 { font-size: 16px; margin: 22px 0 8px; }
+    label { display: block; font-size: 13px; color: #a1a1a6; margin: 12px 0 6px; }
+    input, select { width: 100%; min-height: 46px; border: 0; border-radius: 14px; background: #1c1c1e; color: white; font-size: 16px; padding: 0 12px; }
+    button { min-height: 46px; border: 0; border-radius: 14px; background: #2c2c2e; color: white; font-size: 16px; padding: 0 12px; }
+    button.primary { background: #0a84ff; width: 100%; margin-top: 18px; }
+    .row { display: grid; grid-template-columns: 1fr auto auto auto; gap: 8px; align-items: center; margin-bottom: 8px; }
+    .lightRow { display: grid; grid-template-columns: 1fr; gap: 8px; background: #161618; border-radius: 16px; padding: 12px; margin-bottom: 10px; }
+    .lightActions, .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .check { display: flex; align-items: center; gap: 8px; font-size: 15px; color: #f5f5f7; }
+    .check input { width: 22px; min-height: 22px; }
+    #status { min-height: 1.2em; }
+    .ok { color: #7ddea2; }
+    .bad { color: #ffb4a8; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Edit remote</h1>
+    <a href="/">Done</a>
+  </header>
+  <p>Choose the Home Assistant items this page uses, then choose which buttons and sections it shows. Save keeps the layout on this add-on.</p>
+  <p class="note" id="status">Loading…</p>
+  <label for="search">Find a Home Assistant item</label>
+  <input id="search" type="search" placeholder="Name or entity" autocomplete="off">
+  <div id="roles"></div>
+  <h2>Lights</h2>
+  <p class="note">Add the lights or scenes this page should show, in the order you want.</p>
+  <div id="lights"></div>
+  <button id="addLight" type="button">Add light</button>
+  <h2>Page sections</h2>
+  <p class="note">Hide a section or move it up and down.</p>
+  <div id="sections"></div>
+  <h2>More controls</h2>
+  <p class="note">Show, hide, rename, or reorder the extra buttons.</p>
+  <div id="more"></div>
+  <h2>Blu-ray codeset</h2>
+  <label for="codeset">Generic codeset id</label>
+  <input id="codeset" autocomplete="off">
+  <button class="primary" id="save" type="button">Save layout</button>
+  <script>
+    const statusEl = document.getElementById('status');
+    const searchEl = document.getElementById('search');
+    let setup = null;
+    let entities = [];
+
+    function show(text, ok) {
+      statusEl.textContent = text;
+      statusEl.className = ok === true ? 'ok' : (ok === false ? 'bad' : 'note');
+    }
+
+    async function api(path, body) {
+      const res = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
+      return res.json();
+    }
+
+    function matches(entity, query) {
+      if (!query) return true;
+      const hay = (entity.name + ' ' + entity.id + ' ' + entity.domain).toLowerCase();
+      return hay.includes(query);
+    }
+
+    function fillSelect(select, domains, current) {
+      const query = (searchEl.value || '').trim().toLowerCase();
+      const allowed = new Set(domains || []);
+      const keep = [];
+      entities.forEach(entity => {
+        if (allowed.size && !allowed.has(entity.domain) && entity.id !== current) return;
+        if (!matches(entity, query) && entity.id !== current) return;
+        keep.push(entity);
+      });
+      if (current && !keep.some(entity => entity.id === current)) {
+        keep.unshift({id: current, name: current, domain: current.split('.')[0] || ''});
+      }
+      select.innerHTML = '';
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = 'Not set';
+      select.appendChild(blank);
+      keep.forEach(entity => {
+        const option = document.createElement('option');
+        option.value = entity.id;
+        option.textContent = entity.name === entity.id ? entity.id : (entity.name + ' · ' + entity.id);
+        select.appendChild(option);
+      });
+      select.value = current || '';
+    }
+
+    function refreshSelects() {
+      document.querySelectorAll('select[data-role]').forEach(select => {
+        fillSelect(select, (select.dataset.domains || '').split(',').filter(Boolean), select.value);
+      });
+      document.querySelectorAll('select[data-light]').forEach(select => {
+        fillSelect(select, ['light', 'switch', 'scene'], select.value);
+      });
+    }
+
+    function moveItem(list, index, delta) {
+      const next = index + delta;
+      if (next < 0 || next >= list.length) return list;
+      const copy = list.slice();
+      const item = copy.splice(index, 1)[0];
+      copy.splice(next, 0, item);
+      return copy;
+    }
+
+    function renderRoles() {
+      const root = document.getElementById('roles');
+      root.innerHTML = '';
+      let group = '';
+      (setup.roles || []).forEach(role => {
+        if (role.group !== group) {
+          group = role.group;
+          const heading = document.createElement('h2');
+          heading.textContent = group;
+          root.appendChild(heading);
+        }
+        const label = document.createElement('label');
+        label.textContent = role.label;
+        const select = document.createElement('select');
+        select.dataset.role = role.key;
+        select.dataset.domains = (role.domains || []).join(',');
+        fillSelect(select, role.domains, (setup.layout.roles || {})[role.key] || '');
+        root.appendChild(label);
+        root.appendChild(select);
+      });
+    }
+
+    function renderLights() {
+      const root = document.getElementById('lights');
+      root.innerHTML = '';
+      (setup.layout.lights || []).forEach((light, index) => {
+        const box = document.createElement('div');
+        box.className = 'lightRow';
+        const select = document.createElement('select');
+        select.dataset.light = String(index);
+        fillSelect(select, ['light', 'switch', 'scene'], light.id || '');
+        select.onchange = () => { setup.layout.lights[index].id = select.value; };
+        const label = document.createElement('input');
+        label.value = light.label || '';
+        label.placeholder = 'Button name';
+        label.oninput = () => { setup.layout.lights[index].label = label.value; };
+        const wide = document.createElement('label');
+        wide.className = 'check';
+        const wideBox = document.createElement('input');
+        wideBox.type = 'checkbox';
+        wideBox.checked = !!light.wide;
+        wideBox.onchange = () => { setup.layout.lights[index].wide = wideBox.checked; };
+        wide.appendChild(wideBox);
+        wide.appendChild(document.createTextNode('Full width'));
+        const actions = document.createElement('div');
+        actions.className = 'lightActions';
+        const up = document.createElement('button');
+        up.type = 'button';
+        up.textContent = 'Up';
+        up.onclick = () => { setup.layout.lights = moveItem(setup.layout.lights, index, -1); renderLights(); };
+        const down = document.createElement('button');
+        down.type = 'button';
+        down.textContent = 'Down';
+        down.onclick = () => { setup.layout.lights = moveItem(setup.layout.lights, index, 1); renderLights(); };
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = 'Remove';
+        remove.onclick = () => { setup.layout.lights.splice(index, 1); renderLights(); };
+        actions.appendChild(up);
+        actions.appendChild(down);
+        box.appendChild(select);
+        box.appendChild(label);
+        box.appendChild(wide);
+        box.appendChild(actions);
+        box.appendChild(remove);
+        root.appendChild(box);
+      });
+    }
+
+    function renderNamedList(rootId, items, labels) {
+      const root = document.getElementById(rootId);
+      root.innerHTML = '';
+      items.forEach((item, index) => {
+        const row = document.createElement('div');
+        row.className = 'row';
+        const name = document.createElement('input');
+        name.value = item.label || labels[item.id] || item.id;
+        name.oninput = () => { item.label = name.value; };
+        const visible = document.createElement('label');
+        visible.className = 'check';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = item.visible !== false;
+        box.onchange = () => { item.visible = box.checked; };
+        visible.appendChild(box);
+        visible.appendChild(document.createTextNode('Show'));
+        const up = document.createElement('button');
+        up.type = 'button';
+        up.textContent = 'Up';
+        up.onclick = () => {
+          setup.layout[rootId] = moveItem(items, index, -1);
+          renderAll();
+        };
+        const down = document.createElement('button');
+        down.type = 'button';
+        down.textContent = 'Down';
+        down.onclick = () => {
+          setup.layout[rootId] = moveItem(items, index, 1);
+          renderAll();
+        };
+        row.appendChild(rootId === 'more' ? name : Object.assign(document.createElement('div'), {textContent: labels[item.id] || item.id}));
+        row.appendChild(visible);
+        row.appendChild(up);
+        row.appendChild(down);
+        root.appendChild(row);
+      });
+    }
+
+    function renderAll() {
+      renderRoles();
+      renderLights();
+      const sectionLabels = Object.fromEntries((setup.section_choices || []).map(item => [item.id, item.label]));
+      const moreLabels = Object.fromEntries((setup.more_choices || []).map(item => [item.id, item.label]));
+      renderNamedList('sections', setup.layout.sections || [], sectionLabels);
+      renderNamedList('more', setup.layout.more || [], moreLabels);
+      document.getElementById('codeset').value = setup.layout.codeset || '';
+    }
+
+    async function load() {
+      const [setupData, entityData] = await Promise.all([api('/api/setup'), api('/api/entities')]);
+      if (!setupData || setupData.ok === false) {
+        show((setupData && setupData.error) || 'The editor did not load.', false);
+        return;
+      }
+      setup = setupData;
+      entities = (entityData && entityData.entities) || [];
+      renderAll();
+      show(entities.length ? ('Loaded ' + entities.length + ' Home Assistant items.') : 'Home Assistant items did not load.', !!entities.length);
+    }
+
+    document.getElementById('addLight').onclick = () => {
+      setup.layout.lights = setup.layout.lights || [];
+      setup.layout.lights.push({id: '', label: '', wide: false});
+      renderLights();
+    };
+    document.getElementById('save').onclick = async () => {
+      setup.layout.codeset = document.getElementById('codeset').value;
+      document.querySelectorAll('select[data-role]').forEach(select => {
+        setup.layout.roles[select.dataset.role] = select.value;
+      });
+      const result = await api('/api/setup', {layout: setup.layout});
+      if (!result || result.ok === false) {
+        show((result && result.error) || 'Save failed.', false);
+        return;
+      }
+      setup.layout = result.layout || setup.layout;
+      show('Saved. The remote page now uses this layout.', true);
+    };
+    searchEl.oninput = refreshSelects;
+    load();
+  </script>
+</body>
+</html>

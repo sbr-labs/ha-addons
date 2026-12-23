@@ -14,6 +14,9 @@
     header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 10px; }
     h1 { font-size: 20px; margin: 0; font-weight: 650; }
     #status { font-size: 13px; color: #c7c7cc; text-align: right; line-height: 1.3; }
+    #editLink { display: inline-block; margin-top: 4px; color: #0a84ff; font-size: 15px; text-decoration: none; }
+    .headerMeta { text-align: right; }
+    .hiddenSection { display: none !important; }
     .ok { color: #7ddea2; }
     .bad { color: #ffb4a8; }
     label, .heading { display: block; font-size: 13px; color: #a1a1a6; margin: 14px 0 6px; }
@@ -56,56 +59,46 @@
 <body>
   <header>
     <h1>Living room</h1>
-    <div id="status">Checking…</div>
+    <div class="headerMeta">
+      <div id="status">Checking…</div>
+      <a id="editLink" href="/edit">Edit</a>
+    </div>
   </header>
+  <main id="remote">
+  <section data-section="activity">
   <label for="activity">Activity</label>
   <div class="activityPick">
     <select id="activity"></select>
     <button id="startActivity">Start</button>
   </div>
-  <div class="pair" id="navRow"></div>
-  <div class="dpad" id="dpad"></div>
-  <div class="channels" id="channelRow"></div>
-  <div class="volume" id="volumeRocker">
+  </section>
+  <div class="pair" id="navRow" data-section="nav"></div>
+  <div class="dpad" id="dpad" data-section="dpad"></div>
+  <div class="channels" id="channelRow" data-section="channels"></div>
+  <div class="volume" id="volumeRocker" data-section="volume">
     <button data-hold="vol" data-btn="VOLUME_DOWN">Vol −</button>
     <button data-btn="MUTE">Mute</button>
     <button data-hold="vol" data-btn="VOLUME_UP">Vol +</button>
   </div>
-  <div id="activityExtras"></div>
-  <div id="activityPages"></div>
-  <div class="row">
+  <div id="activityExtras" data-section="extras"></div>
+  <div id="activityPages" data-section="pages"></div>
+  <div class="row" data-section="room">
     <button id="screen">Screen</button>
     <button id="power">Power</button>
     <button id="wake">Wake</button>
   </div>
   <p class="note" id="action"></p>
-  <section>
+  <section data-section="lights">
     <label>Lights</label>
     <div class="grid" id="lights"></div>
   </section>
-  <details>
+  <details data-section="more">
     <summary>More controls</summary>
-    <div class="grid">
-      <button data-hold="fb" data-fb="denon_vol_down">Denon −</button>
-      <button data-hold="fb" data-fb="denon_vol_up">Denon +</button>
-      <button data-fb="denon_mute">Denon mute</button>
-      <button data-fb="lg_info">LG info</button>
-      <button data-hold="sky" data-sky="up">Sky up</button>
-      <button data-hold="sky" data-sky="down">Sky down</button>
-      <button data-sky="select">Sky OK</button>
-      <button data-hold="atv" data-atv="up">Apple TV up</button>
-      <button data-atv="select">Apple TV OK</button>
-      <button data-fb="ps5_on">PlayStation on</button>
-      <button data-ir="DISPLAY" data-path="handset">Handset display</button>
-      <button data-ir="INFO" data-path="handset">Handset info</button>
-      <button data-ir="DISPLAY" data-path="subdock-remote">Dock remote display</button>
-      <button data-ir="INFO" data-path="subdock-remote">Dock remote info</button>
-      <button data-ir="DISPLAY" data-path="dock">Dock direct display</button>
-      <button data-ir="INFO" data-path="dock">Dock direct info</button>
-    </div>
+    <div class="grid" id="moreButtons"></div>
     <p class="note" id="devices"></p>
     <p class="blocked" id="irNote"></p>
   </details>
+  </main>
   <div id="bottomSpace"></div>
   <script>
     const statusEl = document.getElementById('status');
@@ -120,6 +113,27 @@
     let chosenByUser = false;
     let loadedEntity = '';
     const dpadLabels = ['Up', 'Left', 'OK', 'Right', 'Down'];
+    const moreSpecs = {
+      denon_vol_down: {hold: 'fb', fb: 'denon_vol_down'},
+      denon_vol_up: {hold: 'fb', fb: 'denon_vol_up'},
+      denon_mute: {fb: 'denon_mute'},
+      lg_info: {fb: 'lg_info'},
+      sky_up: {hold: 'sky', sky: 'up'},
+      sky_down: {hold: 'sky', sky: 'down'},
+      sky_select: {sky: 'select'},
+      atv_up: {hold: 'atv', atv: 'up'},
+      atv_select: {atv: 'select'},
+      ps5_on: {fb: 'ps5_on'},
+      handset_display: {ir: 'DISPLAY', path: 'handset'},
+      handset_info: {ir: 'INFO', path: 'handset'},
+      subdock_display: {ir: 'DISPLAY', path: 'subdock-remote'},
+      subdock_info: {ir: 'INFO', path: 'subdock-remote'},
+      dock_display: {ir: 'DISPLAY', path: 'dock'},
+      dock_info: {ir: 'INFO', path: 'dock'}
+    };
+    let layoutKey = '';
+    let dockReady = false;
+    let learnedReady = false;
 
     async function api(path, body) {
       const res = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
@@ -202,8 +216,77 @@
       return btn;
     }
 
+    function applyLayout(layout) {
+      const remote = document.getElementById('remote');
+      const sections = (layout && layout.sections) || [];
+      const key = JSON.stringify(layout || {});
+      if (key === layoutKey) return;
+      layoutKey = key;
+      const byId = {};
+      remote.querySelectorAll('[data-section]').forEach(node => { byId[node.dataset.section] = node; });
+      sections.forEach(item => {
+        const node = byId[item.id];
+        if (!node) return;
+        node.classList.toggle('hiddenSection', item.visible === false);
+        remote.appendChild(node);
+      });
+      const action = document.getElementById('action');
+      const room = byId.room;
+      if (action && room) room.after(action);
+      renderMore((layout && layout.more) || []);
+    }
+
+    function renderMore(items) {
+      const grid = document.getElementById('moreButtons');
+      grid.innerHTML = '';
+      items.forEach(item => {
+        if (item.visible === false) return;
+        const spec = moreSpecs[item.id];
+        if (!spec) return;
+        const btn = document.createElement('button');
+        btn.textContent = item.label || item.id;
+        if (spec.hold) btn.dataset.hold = spec.hold;
+        if (spec.fb) btn.dataset.fb = spec.fb;
+        if (spec.sky) btn.dataset.sky = spec.sky;
+        if (spec.atv) btn.dataset.atv = spec.atv;
+        if (spec.ir) {
+          btn.dataset.ir = spec.ir;
+          btn.dataset.path = spec.path;
+        }
+        grid.appendChild(btn);
+      });
+      bindMoreButtons();
+      applyMoreDisabled();
+    }
+
+    function applyMoreDisabled() {
+      document.querySelectorAll('[data-path="handset"], [data-path="subdock-remote"]').forEach(btn => { btn.disabled = !remoteAwake; });
+      document.querySelectorAll('[data-path="dock"]').forEach(btn => { btn.disabled = !(dockReady && learnedReady); });
+    }
+
+    function bindMoreButtons() {
+      document.querySelectorAll('#moreButtons [data-fb]').forEach(btn => {
+        bindPress(btn, () => sendFallback(btn.dataset.fb), btn.dataset.hold === 'fb');
+      });
+      document.querySelectorAll('#moreButtons [data-sky]').forEach(btn => {
+        bindPress(btn, () => sendSky(btn.dataset.sky), btn.dataset.hold === 'sky');
+      });
+      document.querySelectorAll('#moreButtons [data-atv]').forEach(btn => {
+        bindPress(btn, () => sendApple(btn.dataset.atv), btn.dataset.hold === 'atv');
+      });
+      document.querySelectorAll('#moreButtons [data-ir]').forEach(btn => {
+        btn.onclick = async () => {
+          const result = await api('/api/ir', {command: btn.dataset.ir, path: btn.dataset.path});
+          show(result.note || result.error || (result.ok ? 'Blu Ray command sent' : 'IR failed'));
+        };
+      });
+    }
+
     function render(data) {
       remoteAwake = !!data.remote_awake;
+      dockReady = !!data.sub_dock;
+      learnedReady = !!data.learned_ir_cached;
+      applyLayout(data.layout || {});
       currentActivity = data.activity || '';
       statusEl.innerHTML = (remoteAwake ? '<span class="ok">Remote awake</span>' : '<span class="bad">Remote off</span>') + '<br>' + (currentActivity && currentActivity !== 'Power Off' ? currentActivity + ' on' : 'No activity on');
       const choices = [...(data.activities || [])].sort((a, b) => (a.name === 'Sky Q' ? 0 : 1) - (b.name === 'Sky Q' ? 0 : 1));
@@ -229,13 +312,12 @@
       document.querySelectorAll('#navRow button, #dpad button, #channelRow button, #activityExtras button, #activityPages button').forEach(btn => {
         btn.disabled = !remoteAwake;
       });
-      document.querySelectorAll('[data-path="handset"], [data-path="subdock-remote"]').forEach(btn => { btn.disabled = !remoteAwake; });
-      document.querySelectorAll('[data-path="dock"]').forEach(btn => { btn.disabled = !(data.sub_dock && data.learned_ir_cached); });
+      applyMoreDisabled();
       lightsEl.innerHTML = '';
       (data.lights || []).forEach(light => {
         const btn = document.createElement('button');
         btn.textContent = light.state ? (light.label + ' ' + light.state) : light.label;
-        if (light.label === 'Christmas Tree' || light.label === 'Boost Radiator') btn.style.gridColumn = '1 / -1';
+        if (light.wide) btn.style.gridColumn = '1 / -1';
         btn.onclick = async () => { await api('/api/fallback', {action: 'light', entity: light.id}); refresh(); };
         lightsEl.appendChild(btn);
       });
@@ -324,21 +406,6 @@
 
     document.querySelectorAll('button[data-btn]').forEach(btn => {
       bindPress(btn, () => sendButton(btn.dataset.btn), btn.dataset.hold === 'btn' || btn.dataset.hold === 'vol');
-    });
-    document.querySelectorAll('[data-fb]').forEach(btn => {
-      bindPress(btn, () => sendFallback(btn.dataset.fb), btn.dataset.hold === 'fb');
-    });
-    document.querySelectorAll('[data-sky]').forEach(btn => {
-      bindPress(btn, () => sendSky(btn.dataset.sky), btn.dataset.hold === 'sky');
-    });
-    document.querySelectorAll('[data-atv]').forEach(btn => {
-      bindPress(btn, () => sendApple(btn.dataset.atv), btn.dataset.hold === 'atv');
-    });
-    document.querySelectorAll('[data-ir]').forEach(btn => {
-      btn.onclick = async () => {
-        const result = await api('/api/ir', {command: btn.dataset.ir, path: btn.dataset.path});
-        show(result.note || result.error || (result.ok ? 'Blu Ray command sent' : 'IR failed'));
-      };
     });
     let screenOn = true;
     document.getElementById('screen').onclick = async () => {

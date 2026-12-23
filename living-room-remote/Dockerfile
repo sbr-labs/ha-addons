@@ -9,7 +9,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY server.py index.html run.sh ./
+COPY server.py index.html edit.html run.sh ./
 RUN chmod +x run.sh
 
 ENV PYTHONUNBUFFERED=1
