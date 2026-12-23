@@ -592,18 +592,42 @@ def prefetch_activity_controls(cache):
     threading.Thread(target=run, daemon=True).start()
 
 
+def resolve_activity_id(entity_id):
+    cache = read_json(CACHE, {})
+    activities = cache.get("activities") or []
+    if entity_id:
+        if any(item.get("entity_id") == entity_id for item in activities):
+            return entity_id
+        match = find_activity(cache, entity_id)
+        if match and match.get("entity_id"):
+            return match.get("entity_id")
+        cached_ids = read_controls_cache().get("activities") or {}
+        if entity_id in cached_ids:
+            return entity_id
+    name = shown_activity(cache, False)
+    match = find_activity(cache, name) if name else None
+    if match and match.get("entity_id"):
+        return match.get("entity_id")
+    return entity_id or ""
+
+
 def activity_controls(entity_id):
+    entity_id = resolve_activity_id(entity_id)
     if not entity_id:
-        return {"ok": False, "error": "Remote is asleep or off."}
+        return {"ok": False, "error": "Activity controls did not load."}
     alive, _version = remote_alive()
     if not alive:
         cached = cached_activity_controls(entity_id)
         if cached:
             return cached
-        return {"ok": False, "error": "Remote is asleep or off."}
+        return {"ok": False, "error": "Activity controls did not load."}
     payload = fetch_activity_controls(entity_id)
     if payload.get("ok"):
         store_activity_controls(entity_id, payload)
+        return payload
+    cached = cached_activity_controls(entity_id)
+    if cached:
+        return cached
     return payload
 
 

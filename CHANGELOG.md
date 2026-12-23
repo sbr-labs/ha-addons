@@ -4,6 +4,12 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.2] - 2026-12-23
+
+### Fixed
+- While the remote is off or asleep, the add-on returns the saved buttons for
+  the current activity instead of refusing the controls request.
+
 ## Living Room Remote [1.0.1] - 2026-12-23
 
 ### Changed
