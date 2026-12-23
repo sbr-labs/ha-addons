@@ -696,6 +696,47 @@ def is_screen_stop(item):
 
 SKIP_COMMANDS = {"media_player.off", "off", "POWER_OFF", "POWER_TOGGLE"}
 
+# Labels for Sky Q channel buttons that use an icon and no text.
+SKY_CHANNEL_LABELS = {
+    "101": "BBC One ScotHD",
+    "102": "BBC Two HD",
+    "103": "STV HD",
+    "104": "Channel 4 HD",
+    "105": "5 HD",
+    "106": "Sky One HD",
+    "115": "BBC Scotland",
+    "116": "BBC Four HD",
+    "118": "ITV2 HD",
+    "121": "BBC Three",
+    "127": "MTV",
+    "301": "Sky Premiere",
+    "401": "SkySpME UHD",
+    "402": "SkySp PL HD",
+    "403": "SkySp F'Ball HD",
+    "404": "SkySp+ HD",
+    "407": "SkySp Darts UHD",
+    "409": "SkySp News HD",
+    "410": "TNTSports 1",
+    "411": "TNTSports 2",
+    "413": "TNTSports 3",
+    "414": "TNTSports 4",
+    "416": "SkySp Mix HD",
+    "493": "TNTUltimateUHD",
+    "608": "CBeebies HD",
+    "0101": "BBC R1",
+    "0102": "BBC R2",
+    "0109": "Heart",
+}
+
+
+def sky_channel_number(command):
+    command = str(command or "")
+    if command.startswith("channel_select:"):
+        return command.split(":", 1)[1]
+    if command.isdigit():
+        return command
+    return ""
+
 
 def command_label(item):
     text = item.get("text")
@@ -704,6 +745,9 @@ def command_label(item):
     if text:
         return str(text)
     cmd = ((item.get("command") or {}).get("params") or {}).get("command") or (item.get("command") or {}).get("cmd_id") or ""
+    channel = sky_channel_number(cmd)
+    if channel in SKY_CHANNEL_LABELS:
+        return SKY_CHANNEL_LABELS[channel]
     names = {"red": "Red", "green": "Green", "yellow": "Yellow", "blue": "Blue"}
     if str(cmd).lower() in names:
         return names[str(cmd).lower()]
