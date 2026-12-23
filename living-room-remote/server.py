@@ -25,6 +25,8 @@ CACHE = DATA / "cache.json"
 CONTROLS_CACHE = DATA / "controls-cache.json"
 IR_CACHE = DATA / "ir-cache.json"
 STATE = DATA / "pending.json"
+ARTWORK = DATA / "artwork"
+ARTWORK_ID = __import__("re").compile(r"^[A-Za-z0-9._-]{1,180}$")
 HOST = "0.0.0.0"
 PORT = int(os.environ.get("LISTEN_PORT") or "8793")
 REMOTE = os.environ.get("REMOTE_HOST") or ""
@@ -142,8 +144,134 @@ def _load_remote_secrets():
     _secrets["sub_password"] = docks.get("Sub Dock") or ""
 
 
+def artwork_paths(artwork_id):
+    if not artwork_id or not ARTWORK_ID.match(artwork_id):
+        return None, None
+    return ARTWORK / (artwork_id + ".img"), ARTWORK / (artwork_id + ".type")
+
+
+def artwork_ready(artwork_id):
+    image, _kind = artwork_paths(artwork_id)
+    return bool(image and image.is_file() and image.stat().st_size > 0)
+
+
+def save_artwork(artwork_id, payload, content_type):
+    image, kind = artwork_paths(artwork_id)
+    if not image or not payload or len(payload) > 2_000_000:
+        return False
+    ARTWORK.mkdir(parents=True, exist_ok=True)
+    image.write_bytes(payload)
+    kind.write_text(content_type.split(";")[0].strip() or "application/octet-stream")
+    return True
+
+
+def icon_artwork_id(icon):
+    icon = str(icon or "")
+    if icon.startswith("custom:"):
+        return "custom-" + icon.split(":", 1)[1]
+    if icon.startswith("ctv:"):
+        return "ctv-" + icon.split(":", 1)[1]
+    return ""
+
+
+def cache_remote_icon(icon):
+    artwork_id = icon_artwork_id(icon)
+    if not artwork_id or artwork_ready(artwork_id):
+        return artwork_id if artwork_ready(artwork_id) else ""
+    alive, _version = remote_alive()
+    if not alive or not REMOTE:
+        return ""
+    name = icon.split(":", 1)[1]
+    kinds = ("Icon", "TvChannelIcon") if icon.startswith("custom:") else ("TvChannelIcon", "Icon")
+    for kind in kinds:
+        status, payload, content_type = http_bytes(
+            f"http://{REMOTE}/api/resources/{kind}/{quote(name, safe='')}",
+            headers=remote_headers(),
+        )
+        if status == 200 and payload and content_type.startswith("image/"):
+            save_artwork(artwork_id, payload, content_type)
+            return artwork_id
+    return ""
+
+
+def ha_picture_url(entity_id):
+    if not entity_id or not _secrets.get("ha_url"):
+        return ""
+    status, body = http_json(
+        "GET",
+        f"{_secrets['ha_url']}/api/states/{entity_id}",
+        headers=ha_headers(),
+        timeout=5,
+    )
+    if status != 200 or not isinstance(body, dict):
+        return ""
+    attrs = body.get("attributes") or {}
+    picture = attrs.get("entity_picture_local") or attrs.get("entity_picture") or ""
+    if not picture:
+        return ""
+    if picture.startswith("/"):
+        return _secrets["ha_url"] + picture
+    if picture.startswith("http://") or picture.startswith("https://"):
+        return picture
+    return ""
+
+
+def cache_ha_artwork(artwork_id, entity_id):
+    url = ha_picture_url(entity_id)
+    if not url:
+        return artwork_id if artwork_ready(artwork_id) else ""
+    headers = ha_headers() if url.startswith(_secrets.get("ha_url") or "http://supervisor/core") else {}
+    status, payload, content_type = http_bytes(url, headers=headers)
+    if status == 200 and payload and (content_type.startswith("image/") or payload[:8] == b"\x89PNG\r\n\x1a\n" or payload[:2] == b"\xff\xd8"):
+        save_artwork(artwork_id, payload, content_type if content_type.startswith("image/") else "image/jpeg")
+        return artwork_id
+    return artwork_id if artwork_ready(artwork_id) else ""
+
+
+def activity_player(name):
+    return {
+        "Sky Q": SKY_PLAYER,
+        "Apple TV": APPLETV_PLAYER,
+        "Apple AirPlay": APPLETV_PLAYER,
+        "Blu Ray": BLURAY_PLAYER,
+    }.get(name) or ""
+
+
+def activity_artwork(name, icon=""):
+    remote_id = cache_remote_icon(icon) if icon else ""
+    if remote_id:
+        return remote_id
+    player = activity_player(name)
+    if player:
+        cached = cache_ha_artwork("ha-" + player.replace(".", "-"), player)
+        if cached:
+            return cached
+    return ""
+
+
+def current_artwork(cache, alive):
+    name = shown_activity(cache, alive) or ""
+    icon = ""
+    for item in cache.get("activities") or []:
+        if item.get("name") == name:
+            icon = item.get("icon") or ""
+            break
+    return activity_artwork(name, icon)
+
+
+def read_artwork(artwork_id):
+    image, kind = artwork_paths(artwork_id)
+    if not image or not image.is_file():
+        return None, None
+    content_type = "image/png"
+    if kind and kind.is_file():
+        content_type = kind.read_text().strip() or content_type
+    return image.read_bytes(), content_type
+
+
 def seed_data_files():
     DATA.mkdir(parents=True, exist_ok=True)
+    ARTWORK.mkdir(parents=True, exist_ok=True)
     fallback_path = DATA / "fallback.json"
     if fallback_path.is_file():
         loaded = read_json(fallback_path, {})
@@ -177,6 +305,19 @@ def http_json(method, url, body=None, headers=None, timeout=6):
         return err.code, parsed
     except Exception:
         return 0, None
+
+
+def http_bytes(url, headers=None, timeout=8):
+    req = urllib.request.Request(url, method="GET")
+    for key, value in (headers or {}).items():
+        req.add_header(key, value)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read(), resp.headers.get("Content-Type") or "application/octet-stream"
+    except urllib.error.HTTPError as err:
+        return err.code, b"", ""
+    except Exception:
+        return 0, b"", ""
 
 
 def remote_headers():
@@ -258,10 +399,14 @@ def refresh_cache():
         name = activity.get("name")
         if isinstance(name, dict):
             name = name.get("en_US") or name.get("en") or next(iter(name.values()), "")
+        icon = activity.get("icon") or ((activity.get("options") or {}).get("icon") if isinstance(activity.get("options"), dict) else "") or ""
+        if icon:
+            cache_remote_icon(icon)
         item = {
             "name": name,
             "entity_id": entity_id,
             "state": ((activity.get("attributes") or {}).get("state") or activity.get("state")),
+            "icon": icon,
         }
         cached["activities"].append(item)
     write_json(CACHE, cached)
@@ -276,7 +421,13 @@ def activity_choices(cache):
         name = item.get("name") or ""
         seen[name] = seen.get(name, 0) + 1
         label = name if seen[name] == 1 else f"{name} {seen[name]}"
-        items.append({"name": name, "label": label, "entity_id": item.get("entity_id") or ""})
+        items.append({
+            "name": name,
+            "label": label,
+            "entity_id": item.get("entity_id") or "",
+            "icon": item.get("icon") or "",
+            "artwork": activity_artwork(name, item.get("icon") or ""),
+        })
     items.sort(key=lambda item: 0 if item.get("name") == "Sky Q" else 1)
     return items
 
@@ -691,7 +842,15 @@ def fetch_activity_controls(entity_id):
                     continue
                 if command_turns_playstation_off(command.get("entity_id"), cmd, command.get("params")):
                     continue
-                items.append({"id": f"page:{page.get('page_id')}:{index}", "label": label, "repeat": False})
+                if icon:
+                    cache_remote_icon(icon)
+                items.append({
+                    "id": f"page:{page.get('page_id')}:{index}",
+                    "label": label,
+                    "repeat": False,
+                    "icon": icon,
+                    "artwork": icon_artwork_id(icon) if artwork_ready(icon_artwork_id(icon)) else "",
+                })
             if items:
                 pages.append({"name": pname, "items": items})
     stop = None
@@ -968,6 +1127,7 @@ def status_payload():
         "remote_awake": alive,
         "firmware": (version or {}).get("os"),
         "activity": shown_activity(cache, alive),
+        "artwork": current_artwork(cache, alive),
         "activities": activity_choices(cache),
         "pending": pending,
         "sub_dock": sub,
@@ -1019,6 +1179,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/power":
             self._send(200, power_plan())
+            return
+        if path == "/api/artwork":
+            query = urlparse(self.path).query
+            artwork_id = ""
+            for part in query.split("&"):
+                if part.startswith("id="):
+                    artwork_id = unquote(part.split("=", 1)[1])
+            payload, content_type = read_artwork(artwork_id)
+            if not payload:
+                self._send(404, {"error": "not found"})
+                return
+            self._send(200, payload, content_type)
             return
         if path == "/api/controls":
             query = urlparse(self.path).query
