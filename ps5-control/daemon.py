@@ -305,15 +305,35 @@ class PS5Controller:
     def has_session(self) -> bool:
         return self.device.connected
 
-    async def ensure_session(self) -> bool:
+    def session_ready(self) -> bool:
+        """True only when the Remote Play session can accept button input.
+
+        `connected` stays true while a session is merely running. Button
+        events are dropped unless the session is ready, and the controller
+        does not raise when that happens.
+        """
+        session = self.device.session
+        controller = self.device.controller
+        return bool(
+            self.device.connected
+            and self.device.ready
+            and controller.running
+            and controller.ready
+            and session is not None
+            and session.is_ready
+        )
+
+    async def ensure_session(self, force: bool = False) -> bool:
         async with self._lock:
             self._last_activity = asyncio.get_event_loop().time()
             self.refresh_status()
             if not self.is_on:
                 log.warning("PS5 not on — can't start session")
                 return False
-            if self.has_session and self.device.controller.running:
+            if not force and self.session_ready():
                 return True
+            if self.has_session or self.device.session is not None:
+                log.info("Remote Play session is not ready for buttons; reconnecting")
 
             try:
                 self.device.disconnect()
@@ -413,6 +433,9 @@ class PS5Controller:
     async def button(self, name: str, action: str = "tap") -> bool:
         if not await self.ensure_session():
             return False
+        if not self.session_ready():
+            log.warning("button %s dropped; Remote Play session is not ready", name)
+            return False
         name = name.upper()
         action = action.lower()
         try:
@@ -437,6 +460,9 @@ class PS5Controller:
             await self.device.controller.async_button(
                 name, action, delay=BUTTON_TAP_DELAY,
             )
+            if not self.session_ready():
+                log.warning("button %s/%s sent while session was not ready", name, action)
+                return False
             return True
         except Exception as exc:
             log.warning("button %s/%s failed: %s", name, action, exc)
@@ -580,7 +606,10 @@ def make_app(controller: PS5Controller) -> web.Application:
         # Wake the PSN presence loop so cover art catches up immediately
         # (e.g. when the user is launching a new game from the home screen).
         controller._psn_wake.set()
-        return web.json_response({"ok": ok, "button": btn, "action": action})
+        return web.json_response(
+            {"ok": ok, "button": btn, "action": action},
+            status=200 if ok else 503,
+        )
 
     async def handle_wakeup(req: web.Request) -> web.Response:
         ok = await controller.wakeup()
@@ -605,8 +634,8 @@ def make_app(controller: PS5Controller) -> web.Application:
 
     async def handle_reconnect(req: web.Request) -> web.Response:
         controller._pause_until = 0
-        ok = await controller.ensure_session()
-        return web.json_response({"ok": ok})
+        ok = await controller.ensure_session(force=True)
+        return web.json_response({"ok": ok, "session": controller.session_ready()})
 
     async def handle_state(req: web.Request) -> web.Response:
         controller.refresh_status()
@@ -629,7 +658,7 @@ def make_app(controller: PS5Controller) -> web.Application:
             image = f"{base}?v={ver}"
         return web.json_response({
             "power":     "on" if controller.is_on else "off",
-            "session":   controller.has_session,
+            "session":   controller.session_ready(),
             "app":       controller.app_name or "",
             "app_id":    title,
             "image_url": image or "",
