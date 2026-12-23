@@ -121,6 +121,11 @@
     let sending = Promise.resolve();
     let chosenByUser = false;
     let loadedEntity = '';
+    let seekDragging = false;
+    let seekAnchor = 0;
+    let seekAnchorAt = 0;
+    let seekPlaying = false;
+    let seekDuration = 0;
     const dpadLabels = ['Up', 'Left', 'OK', 'Right', 'Down'];
     const moreSpecs = {
       denon_vol_down: {hold: 'fb', fb: 'denon_vol_down'},
@@ -381,7 +386,10 @@
         playback.forEach(item => grid.appendChild(makeButton(item)));
         extras.appendChild(grid);
       }
-      if (data.seek && data.duration) renderSeek(extras, data);
+      if (data.seek && data.duration) {
+        renderSeek(extras, data);
+        rememberSeek(data);
+      }
       if (rest.length) {
         const title = document.createElement('div');
         title.className = 'heading';
@@ -435,15 +443,60 @@
       end.textContent = clock(data.duration);
       times.appendChild(now);
       times.appendChild(end);
-      slider.addEventListener('input', () => { now.textContent = clock(slider.value); });
+      slider.addEventListener('pointerdown', () => { seekDragging = true; });
+      slider.addEventListener('pointerup', () => { seekDragging = false; });
+      slider.addEventListener('pointercancel', () => { seekDragging = false; });
+      slider.addEventListener('input', () => {
+        seekDragging = true;
+        now.textContent = clock(slider.value);
+      });
       slider.addEventListener('change', async () => {
+        seekDragging = false;
         const result = await api('/api/seek', {entity_id: activityEl.value, position: Number(slider.value)});
         show(result.ok ? ('Seek ' + clock(slider.value)) : (result.error || 'Seek failed'));
+        syncSeek();
       });
       box.appendChild(title);
       box.appendChild(slider);
       box.appendChild(times);
       parent.appendChild(box);
+    }
+
+    function rememberSeek(data) {
+      seekDuration = Number(data.duration) || 0;
+      seekAnchor = Number(data.position) || 0;
+      seekAnchorAt = Date.now();
+      seekPlaying = String(data.media_state || '').toUpperCase() === 'PLAYING';
+    }
+
+    function paintSeek(position) {
+      const slider = document.querySelector('.seekBox input[type="range"]');
+      const label = document.querySelector('.seekTimes span');
+      if (!slider || seekDragging) return;
+      const duration = seekDuration || Number(slider.max) || 0;
+      const live = Math.max(0, Math.min(duration || position, position));
+      slider.max = String(Math.floor(duration || live));
+      slider.value = String(Math.floor(live));
+      if (label) label.textContent = clock(slider.value);
+    }
+
+    function tickSeek() {
+      if (!seekPlaying || seekDragging || !seekDuration) return;
+      paintSeek(seekAnchor + (Date.now() - seekAnchorAt) / 1000);
+    }
+
+    async function syncSeek() {
+      if (seekDragging || !loadedEntity) return;
+      if (currentActivityId && loadedEntity !== currentActivityId) return;
+      try {
+        const data = await api('/api/now');
+        const playing = (data && data.now_playing) || {};
+        if (!playing.seek || !playing.duration) return;
+        rememberSeek(playing);
+        paintSeek(seekAnchor);
+      } catch (error) {
+        return;
+      }
     }
 
     function bindControl(btn, item) {
@@ -499,6 +552,8 @@
     });
     refresh();
     setInterval(refresh, 8000);
+    setInterval(tickSeek, 500);
+    setInterval(syncSeek, 1000);
   </script>
 </body>
 </html>
