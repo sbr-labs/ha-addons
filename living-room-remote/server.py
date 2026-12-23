@@ -583,8 +583,8 @@ DISCOVERY = {
     "lg_player": {"domains": ["media_player"], "words": ["webos", "lg", "oled"]},
     "denon_player": {"domains": ["media_player"], "words": ["denon"]},
     "sky_player": {"domains": ["media_player"], "words": ["sky q", "sky"]},
-    "appletv_player": {"domains": ["media_player"], "words": ["apple tv", "appletv"]},
-    "appletv_remote": {"domains": ["remote"], "words": ["apple tv", "appletv"]},
+    "appletv_player": {"domains": ["media_player"], "words": ["apple tv", "appletv", "atv"]},
+    "appletv_remote": {"domains": ["remote"], "words": ["apple tv", "appletv", "atv"]},
     "ps5_switch": {"domains": ["switch", "media_player"], "words": ["playstation", "ps5"]},
     "bluray_player": {"domains": ["media_player"], "words": ["blu-ray", "bluray", "blu ray", "ub820"]},
     "lg_screen_on": {"domains": ["input_button", "button"], "words": ["screen on"]},
@@ -608,12 +608,15 @@ def _discovery_score(record, words):
     return score
 
 
+def _state_rank(state):
+    return {"playing": 5, "paused": 4, "on": 3, "idle": 2, "standby": 1, "off": 1}.get(str(state or ""), 0)
+
+
 def discover_role(role_key, states):
     rule = DISCOVERY.get(role_key) or {}
     domains = set(rule.get("domains") or [])
     words = rule.get("words") or []
-    best = []
-    best_score = 0
+    ranked = []
     for record in states or []:
         entity_id = str(record.get("entity_id") or "")
         domain = entity_id.split(".", 1)[0] if "." in entity_id else ""
@@ -622,12 +625,16 @@ def discover_role(role_key, states):
         score = _discovery_score(record, words)
         if score <= 0:
             continue
-        if score > best_score:
-            best = [entity_id]
-            best_score = score
-        elif score == best_score:
-            best.append(entity_id)
-    return best[0] if len(best) == 1 else ""
+        name = str((record.get("attributes") or {}).get("friendly_name") or entity_id)
+        state = str(record.get("state") or "")
+        activity_bonus = 3 if role_key == "living_room_select" and state in ACTIVITIES else 0
+        ranked.append((score + activity_bonus, _state_rank(state), -len(name), entity_id))
+    if not ranked:
+        return ""
+    ranked.sort(reverse=True)
+    best = ranked[0]
+    ties = [item for item in ranked if item[:3] == best[:3]]
+    return best[3] if len(ties) == 1 else ""
 
 
 def fill_missing_roles():
