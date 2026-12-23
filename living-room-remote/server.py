@@ -861,7 +861,57 @@ def living_room_music(states):
     return None
 
 
-def now_playing_payload(activity):
+def shown_activity_id(cache, alive):
+    if alive:
+        for item in cache.get("activities") or []:
+            if str(item.get("state") or "").upper() in ("ON", "RUNNING"):
+                return item.get("entity_id") or ""
+    name = shown_activity(cache, alive)
+    match = find_activity(cache, name) if name else None
+    return (match or {}).get("entity_id") or ""
+
+
+def apple_tv_app_matches(activity, app_name):
+    blob = str(app_name or "").strip().lower()
+    if not blob:
+        return False
+    words = ACTIVITY_APP_WORDS.get(activity) or ()
+    if activity == "Prime":
+        words = ("prime video", "prime")
+    return any(word in blob for word in words)
+
+
+def activity_plays_on_apple_tv(activity_id):
+    if not activity_id:
+        return False
+    cache = read_json(CACHE, {})
+    apple = find_activity(cache, "Apple TV") or {}
+    apple_media = remote_activity_media_entity(apple.get("entity_id") or "")
+    current_media = remote_activity_media_entity(activity_id)
+    return bool(apple_media and current_media and apple_media == current_media)
+
+
+def apple_tv_playing_payload(activity):
+    apple = ha_record(APPLETV_PLAYER) or {}
+    attrs = apple.get("attributes") or {}
+    if str(apple.get("state") or "") not in {"playing", "paused"}:
+        return None
+    app_name = str(attrs.get("app_name") or attrs.get("source") or "").strip()
+    if activity not in ("Apple TV", "Apple AirPlay") and not apple_tv_app_matches(activity, app_name):
+        return None
+    title = str(attrs.get("media_title") or attrs.get("media_series_title") or "").strip()
+    detail = str(attrs.get("media_artist") or attrs.get("media_series_title") or app_name or "").strip()
+    artwork = artwork_for_player(APPLETV_PLAYER) if player_has_picture(apple) else ""
+    if not title and not artwork:
+        return None
+    return {
+        "title": title or str(activity or ""),
+        "detail": detail if detail != title else "",
+        "artwork": artwork,
+    }
+
+
+def now_playing_payload(activity, activity_id=""):
     room_on = bool(activity and activity != "Power Off")
     denon = ha_record(DENON_PLAYER) or {}
     denon_attrs = denon.get("attributes") or {}
@@ -954,17 +1004,27 @@ def now_playing_payload(activity):
             title = str(activity or "")
             artwork = activity_icon_artwork(activity)
     elif room_on:
-        record = activity_playing_record(activity, states)
-        if record and player_has_picture(record):
-            attrs = record.get("attributes") or {}
-            title = str(attrs.get("media_title") or attrs.get("app_name") or activity or "").strip()
-            detail = str(attrs.get("app_name") or activity or "").strip()
+        apple_playing = None
+        if activity_id and activity_plays_on_apple_tv(activity_id):
+            apple_playing = apple_tv_playing_payload(activity)
+        if apple_playing:
             kind = "activity"
-            artwork = artwork_for_player(record.get("entity_id"))
+            title = apple_playing.get("title") or str(activity or "")
+            detail = apple_playing.get("detail") or ""
+            artwork = apple_playing.get("artwork") or activity_icon_artwork(activity)
         else:
-            kind = "activity"
-            title = str(activity or "")
-            artwork = activity_icon_artwork(activity)
+            record = activity_playing_record(activity, states)
+            attrs = (record or {}).get("attributes") or {}
+            media_title = str(attrs.get("media_title") or "").strip()
+            if record and (media_title or player_has_picture(record)):
+                title = media_title or str(attrs.get("app_name") or activity or "").strip()
+                detail = str(attrs.get("media_artist") or attrs.get("app_name") or activity or "").strip()
+                kind = "activity"
+                artwork = artwork_for_player(record.get("entity_id")) if player_has_picture(record) else activity_icon_artwork(activity)
+            else:
+                kind = "activity"
+                title = str(activity or "")
+                artwork = activity_icon_artwork(activity)
     if not artwork and room_on:
         artwork = activity_icon_artwork(activity)
     seek = {"seek": False, "position": None, "duration": None, "state": ""}
@@ -974,8 +1034,11 @@ def now_playing_payload(activity):
             seek = ha_seek_info(player)
             seek.pop("player", None)
         else:
-            match = find_activity(read_json(CACHE, {}), activity) if activity else None
-            seek = seek_payload(activity, (match or {}).get("entity_id") or "")
+            match_id = activity_id
+            if not match_id:
+                match = find_activity(read_json(CACHE, {}), activity) if activity else None
+                match_id = (match or {}).get("entity_id") or ""
+            seek = seek_payload(activity, match_id)
     return {
         "room_on": room_on,
         "kind": kind,
@@ -2060,7 +2123,7 @@ def status_payload():
         "firmware": (version or {}).get("os"),
         "activity": shown_activity(cache, alive),
         "artwork": current_artwork(cache, alive),
-        "now_playing": now_playing_payload(shown_activity(cache, alive)),
+        "now_playing": now_playing_payload(shown_activity(cache, alive), shown_activity_id(cache, alive)),
         "activities": activity_choices(cache),
         "pending": pending,
         "sub_dock": any_dock,
@@ -2121,7 +2184,7 @@ class Handler(BaseHTTPRequestHandler):
                 "remote_awake": alive,
                 "activity": activity,
                 "artwork": current_artwork(cache, alive),
-                "now_playing": now_playing_payload(activity),
+                "now_playing": now_playing_payload(activity, shown_activity_id(cache, alive)),
                 "activities": [],
                 "lights": [],
             })

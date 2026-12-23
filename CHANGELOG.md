@@ -4,6 +4,12 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.13] - 2026-12-23
+
+### Fixed
+- TV apps that play through Apple TV show the Apple TV title and artwork when
+  the Apple TV player provides them.
+
 ## Living Room Remote [1.0.12] - 2026-12-23
 
 ### Fixed
