@@ -20,7 +20,7 @@ This add-on reads the Unfolded Circle integration credentials already stored by 
 
 ## Addresses
 
-Set the Remote 3, Sub Dock, and TV Dock addresses in the add-on Configuration tab. The add-on does not ship home addresses.
+Set the Remote 3 address and each dock address in the add-on Configuration tab. Add another dock entry if this home has more than one. The add-on does not ship home addresses.
 
 On the home Wi-Fi, open `http://<home-assistant-lan-ip>:8793`.
 
@@ -37,7 +37,7 @@ The add-on serves the same API the page and the app already use:
 - `GET /api/power` — power plan only
 - `POST /api/activity`, `/api/button`, `/api/control`, `/api/fallback`, `/api/screen`, `/api/power`, `/api/ir`, `/api/wake`
 
-While the remote is awake, commands go to the Remote 3. While it is asleep, activity buttons stay visible and disabled, volume can use the configured AVR through Home Assistant, lights use the configured Home Assistant entities, Screen uses the configured screen buttons, and cached learned Blu Ray Display, Info, or cursor commands can go through the Sub Dock.
+While the remote is awake, commands go to the Remote 3. While it is asleep, activity buttons stay visible and disabled, volume can use the configured AVR through Home Assistant, lights use the configured Home Assistant entities, Screen uses the configured screen buttons, and cached learned Blu Ray Display, Info, or cursor commands can go through a configured dock.
 
 ## Configuration
 
@@ -47,7 +47,7 @@ Required:
 
 Optional, used for fallback while the remote is asleep:
 
-- Sub Dock and TV Dock addresses
+- Dock addresses, with another entry if more than one dock is used
 - Remote 3 MAC address for the wake packet
 - Home Assistant entity ids for the activity select, TV, AVR, Sky Q, Apple TV, PlayStation, Blu-ray, lights, and screen buttons
 - Unfolded Circle entity ids for Screen and Blu-ray IR

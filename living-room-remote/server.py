@@ -30,8 +30,26 @@ ARTWORK_ID = __import__("re").compile(r"^[A-Za-z0-9._-]{1,180}$")
 HOST = "0.0.0.0"
 PORT = int(os.environ.get("LISTEN_PORT") or "8793")
 REMOTE = os.environ.get("REMOTE_HOST") or ""
-SUB_DOCK = os.environ.get("SUB_DOCK_HOST") or ""
-TV_DOCK = os.environ.get("TV_DOCK_HOST") or ""
+def configured_docks():
+    raw = os.environ.get("DOCKS") or "[]"
+    try:
+        items = json.loads(raw)
+    except Exception:
+        items = []
+    docks = []
+    if isinstance(items, list):
+        for item in items:
+            host = str(item or "").strip()
+            if host and host not in docks:
+                docks.append(host)
+    for key in ("SUB_DOCK_HOST", "TV_DOCK_HOST"):
+        host = (os.environ.get(key) or "").strip()
+        if host and host not in docks:
+            docks.append(host)
+    return docks
+
+
+DOCKS = configured_docks()
 REMOTE_MAC = os.environ.get("REMOTE_MAC") or ""
 UB820_REMOTE = os.environ.get("UB820_REMOTE") or ""
 PANASONIC3_REMOTE = os.environ.get("PANASONIC3_REMOTE") or ""
@@ -106,7 +124,7 @@ OFF_COMMANDS = {
 }
 
 _lock = threading.Lock()
-_secrets = {"ha_url": "", "ha_token": "", "remote_key": "", "sub_password": ""}
+_secrets = {"ha_url": "", "ha_token": "", "remote_key": "", "dock_passwords": []}
 
 
 def _config_entries_path():
@@ -136,12 +154,14 @@ def _load_remote_secrets():
         raise FileNotFoundError("Home Assistant config entries are not mounted")
     data = json.loads(path.read_text())
     entry = next(e for e in data["data"]["entries"] if e.get("domain") == "unfoldedcircle")
-    docks = {}
+    passwords = []
     for sub in entry.get("subentries") or []:
         item = sub.get("data") or {}
-        docks[item.get("name")] = item.get("password") or ""
+        password = item.get("password") or ""
+        if password and password not in passwords:
+            passwords.append(password)
     _secrets["remote_key"] = entry.get("data", {}).get("apiKey") or ""
-    _secrets["sub_password"] = docks.get("Sub Dock") or ""
+    _secrets["dock_passwords"] = passwords
 
 
 def artwork_paths(artwork_id):
@@ -527,7 +547,7 @@ def start_activity(name, entity_id=None):
         results.append(ha_service(domain, action, entity, extra))
     blocked = []
     if name == "Blu Ray":
-        blocked.append("Blu Ray power needs the handset blaster or the TV Dock. This fallback does not send player power.")
+        blocked.append("Blu Ray power needs the handset blaster or a dock. This fallback does not send player power.")
     if name == "PlayStation 5":
         blocked.append("PlayStation navigation needs the remote. This fallback only sets the TV and Denon inputs, and it does not turn the PlayStation off.")
     return {"ok": any(results) if results else False, "path": "fallback", "steps_ok": sum(1 for item in results if item), "blocked": blocked}
@@ -1014,8 +1034,9 @@ def send_remote_ir(remote_id, command):
 def dock_ir(command):
     if command not in SAFE_IR:
         return {"ok": False, "error": "That Blu Ray command is not sent from this page."}
-    if not dock_alive(SUB_DOCK):
-        return {"ok": False, "error": "Sub Dock did not answer."}
+    hosts = [host for host in DOCKS if dock_alive(host)]
+    if not hosts:
+        return {"ok": False, "error": "No configured dock answered."}
     cache = read_json(IR_CACHE, {})
     code = (cache.get("learned") or {}).get(command)
     if not code or not code.get("value"):
@@ -1029,13 +1050,13 @@ def dock_ir(command):
     except Exception:
         return {"ok": False, "error": "Dock client is unavailable."}
 
-    async def send():
-        uri = f"ws://{SUB_DOCK}/ws"
+    async def send(host, password):
+        uri = f"ws://{host}/ws"
         async with websockets.connect(uri, open_timeout=4, close_timeout=2) as ws:
             hello = json.loads(await asyncio.wait_for(ws.recv(), timeout=4))
             if hello.get("type") != "auth_required":
                 return False, "no greeting"
-            await ws.send(json.dumps({"type": "auth", "token": _secrets["sub_password"]}))
+            await ws.send(json.dumps({"type": "auth", "token": password}))
             auth = json.loads(await asyncio.wait_for(ws.recv(), timeout=4))
             if auth.get("code") != 200:
                 return False, "auth"
@@ -1051,16 +1072,23 @@ def dock_ir(command):
             reply = json.loads(await asyncio.wait_for(ws.recv(), timeout=4))
             return reply.get("code") in (200, 202), str(reply.get("code"))
 
-    try:
-        ok, detail = asyncio.run(send())
-    except Exception:
-        ok, detail = False, "error"
+    ok, detail = False, "error"
+    for host in hosts:
+        for password in _secrets.get("dock_passwords") or [""]:
+            try:
+                ok, detail = asyncio.run(send(host, password))
+            except Exception:
+                ok, detail = False, "error"
+            if ok:
+                break
+        if ok:
+            break
     return {
         "ok": ok,
         "note": (
-            "Sub Dock sent the cached learned command on its internal blasters."
+            "A dock sent the cached learned command on its internal blasters."
             if ok
-            else "Sub Dock did not send. Learned Blu Ray commands normally leave the handset blaster."
+            else "The dock did not send. Learned Blu Ray commands normally leave the handset blaster."
         ),
         "detail": detail if not ok else "sent",
     }
@@ -1121,8 +1149,8 @@ def status_payload():
     for entity, label in LIGHTS:
         state = ha_state(entity)
         lights.append({"id": entity, "label": label, "state": None if not state or entity.startswith("scene.") else state.get("state")})
-    sub = dock_alive(SUB_DOCK)
-    tv = dock_alive(TV_DOCK)
+    dock_states = [dock_alive(host) for host in DOCKS]
+    any_dock = any(dock_states)
     learned_ready = bool((ir_cache.get("learned") or {}).get("DISPLAY"))
     if alive:
         prefetch_activity_controls(cache)
@@ -1133,8 +1161,9 @@ def status_payload():
         "artwork": current_artwork(cache, alive),
         "activities": activity_choices(cache),
         "pending": pending,
-        "sub_dock": sub,
-        "tv_dock": tv,
+        "sub_dock": any_dock,
+        "tv_dock": any_dock,
+        "docks": [{"answered": state} for state in dock_states],
         "learned_ir_cached": learned_ready,
         "panasonic3_commands": ir_cache.get("panasonic3_commands") or [],
         "devices": {
@@ -1149,9 +1178,9 @@ def status_payload():
         "sync_note": "Firmware 2.9.13 cannot put the remote on an activity without running that activity again. This page will not do that.",
         "blockers": {
             "handset": "Learned Panasonic UB820 commands normally leave the Remote 3 handset blaster.",
-            "tv_dock": "Panasonic, Panasonic 2, and Panasonic UB820 clone send from the TV Dock. The TV Dock is offline, so those buttons cannot work.",
-            "panasonic3": "Panasonic 3 is assigned to the Sub Dock. The remote lists its command names, but it does not give this page the generic code payloads, so the page cannot replay Panasonic 3 by itself when the remote is off.",
-            "sub_dock": "When the remote is off, the Sub Dock can send a cached learned Display, Info, or cursor command on its internal blasters. External Sub Dock ports are not active.",
+            "tv_dock": "Some Blu-ray remotes send from a dock. If that dock is offline, those buttons cannot work.",
+            "panasonic3": "One Blu-ray remote is assigned to a dock. The remote lists its command names, but it does not give this page the generic code payloads, so the page cannot replay that remote by itself when the remote is off.",
+            "sub_dock": "When the remote is off, a configured dock can send a cached learned Display, Info, or cursor command on its internal blasters. External dock ports are not active.",
         },
     }
 
@@ -1315,9 +1344,9 @@ def main():
     try:
         _load_remote_secrets()
         remote_ready = bool(_secrets["remote_key"])
-        dock_ready = bool(_secrets["sub_password"])
+        dock_ready = bool(_secrets["dock_passwords"])
         log("remote credentials loaded" if remote_ready else "remote credentials unavailable")
-        log("sub dock credentials loaded" if dock_ready else "sub dock credentials unavailable")
+        log("dock credentials loaded" if dock_ready else "dock credentials unavailable")
     except Exception:
         log("remote credentials unavailable")
     log("home assistant token loaded" if _secrets["ha_token"] else "home assistant token unavailable")
