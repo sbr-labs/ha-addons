@@ -1,0 +1,60 @@
+# Living Room Remote add-on
+
+Primary home server for the Living Room phone page and the Universal Remote 3 app.
+
+The page and the app talk to this add-on. They do not call the Remote 3. This add-on talks to the Remote 3 while it is awake. When the remote is asleep or flat, it still shows the last activity and the saved buttons, and it can send some fallback commands through Home Assistant or the Sub Dock.
+
+A second home server on port `8793` can stay as the backup.
+
+## Add this repo to HA
+
+Home Assistant → **Settings → Add-ons → Add-on Store → ⋮ → Repositories**, paste:
+
+```
+https://github.com/sbr-labs/ha-addons
+```
+
+Click **Add**, refresh. **Living Room Remote** appears in the store. Install it, fill in the Configuration tab, then **Start**.
+
+This add-on reads the Unfolded Circle integration credentials already stored by Home Assistant. Do not paste API keys, tokens, or dock passwords into the Configuration tab.
+
+## Addresses
+
+Set the Remote 3, Sub Dock, and TV Dock addresses in the add-on Configuration tab. The add-on does not ship home addresses.
+
+On the home Wi-Fi, open `http://<home-assistant-lan-ip>:8793`.
+
+In the Universal Remote 3 app, tap the gear at the top right, enter that Home Assistant address, then Save. If Home Assistant is unavailable, use the backup home server address.
+
+## What it serves
+
+The add-on serves the same API the page and the app already use:
+
+- `GET /` — phone page
+- `GET /api/status`
+- `GET /api/controls?entity_id=`
+- `GET /api/power` — power plan only
+- `POST /api/activity`, `/api/button`, `/api/control`, `/api/fallback`, `/api/screen`, `/api/power`, `/api/ir`, `/api/wake`
+
+While the remote is awake, commands go to the Remote 3. While it is asleep, activity buttons stay visible and disabled, volume can use the configured AVR through Home Assistant, lights use the configured Home Assistant entities, Screen uses the configured screen buttons, and cached learned Blu Ray Display, Info, or cursor commands can go through the Sub Dock.
+
+## Configuration
+
+Required:
+
+- Remote 3 LAN address
+
+Optional, used for fallback while the remote is asleep:
+
+- Sub Dock and TV Dock addresses
+- Remote 3 MAC address for the wake packet
+- Home Assistant entity ids for the activity select, TV, AVR, Sky Q, Apple TV, PlayStation, Blu-ray, lights, and screen buttons
+- Unfolded Circle entity ids for Screen and Blu-ray IR
+
+Listen port defaults to `8793`.
+
+The add-on uses host networking so the phone and the app can reach it on the Home Assistant LAN address.
+
+## License
+
+MIT — see [LICENSE](../LICENSE).

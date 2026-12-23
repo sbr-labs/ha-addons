@@ -1,9 +1,25 @@
 # Changelog
 
 All notable changes to the SBR Labs HA add-ons repo are recorded here.
-Versions track the `ps5-control` add-on (the only add-on in the repo right
-now). Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
+
+## Living Room Remote [1.0.0] - 2026-12-23
+
+### Added
+- New add-on **Living Room Remote**. It is the primary home server for the
+  Living Room phone page and the Universal Remote 3 app.
+- Serves the same API the page and app already use on port `8793`.
+- Talks to the Remote 3 while it is awake. When the remote is asleep or flat,
+  it keeps the last activity and saved buttons, and uses Home Assistant and
+  the Sub Dock for the same fallback commands as the Mac mini server.
+- Reads Home Assistant and Unfolded Circle credentials from the existing
+  Home Assistant config. Secrets are not stored in the image and are not logged.
+- Address and entity defaults are blank. Home addresses stay in the add-on
+  Configuration tab after install.
+- A second home server on port `8793` can stay as the backup.
+
+## PS5 Control
 
 ## [0.5.13] - 2026-12-21
 
