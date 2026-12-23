@@ -336,11 +336,29 @@ def activity_icon_artwork(name):
     return cache_remote_icon(icon) if icon else ""
 
 
+def activity_choice_label(cache, entity_id="", name=""):
+    seen = {}
+    for item in cache.get("activities") or []:
+        item_name = item.get("name") or ""
+        seen[item_name] = seen.get(item_name, 0) + 1
+        label = item_name if seen[item_name] == 1 else f"{item_name} {seen[item_name]}"
+        if entity_id and item.get("entity_id") == entity_id:
+            return label
+        if not entity_id and name and item_name == name and seen[item_name] == 1:
+            return label
+    return name or ""
+
+
 def current_artwork(cache, alive):
+    entity_id = shown_activity_id(cache, alive)
     name = shown_activity(cache, alive) or ""
     icon = ""
     for item in cache.get("activities") or []:
-        if item.get("name") == name:
+        if entity_id and item.get("entity_id") == entity_id:
+            icon = item.get("icon") or ""
+            name = item.get("name") or name
+            break
+        if not entity_id and item.get("name") == name:
             icon = item.get("icon") or ""
             break
     return activity_artwork(name, icon)
@@ -861,7 +879,57 @@ def living_room_music(states):
     return None
 
 
-def now_playing_payload(activity):
+def shown_activity_id(cache, alive):
+    if alive:
+        for item in cache.get("activities") or []:
+            if str(item.get("state") or "").upper() in ("ON", "RUNNING"):
+                return item.get("entity_id") or ""
+    name = shown_activity(cache, alive)
+    match = find_activity(cache, name) if name else None
+    return (match or {}).get("entity_id") or ""
+
+
+def apple_tv_app_matches(activity, app_name):
+    blob = str(app_name or "").strip().lower()
+    if not blob:
+        return False
+    words = ACTIVITY_APP_WORDS.get(activity) or ()
+    if activity == "Prime":
+        words = ("prime video", "prime")
+    return any(word in blob for word in words)
+
+
+def activity_plays_on_apple_tv(activity_id):
+    if not activity_id:
+        return False
+    cache = read_json(CACHE, {})
+    apple = find_activity(cache, "Apple TV") or {}
+    apple_media = remote_activity_media_entity(apple.get("entity_id") or "")
+    current_media = remote_activity_media_entity(activity_id)
+    return bool(apple_media and current_media and apple_media == current_media)
+
+
+def apple_tv_playing_payload(activity):
+    apple = ha_record(APPLETV_PLAYER) or {}
+    attrs = apple.get("attributes") or {}
+    if str(apple.get("state") or "") not in {"playing", "paused"}:
+        return None
+    app_name = str(attrs.get("app_name") or attrs.get("source") or "").strip()
+    if activity not in ("Apple TV", "Apple AirPlay") and not apple_tv_app_matches(activity, app_name):
+        return None
+    title = str(attrs.get("media_title") or attrs.get("media_series_title") or "").strip()
+    detail = str(attrs.get("media_artist") or attrs.get("media_series_title") or app_name or "").strip()
+    artwork = artwork_for_player(APPLETV_PLAYER) if player_has_picture(apple) else ""
+    if not title and not artwork:
+        return None
+    return {
+        "title": title or str(activity or ""),
+        "detail": detail if detail != title else "",
+        "artwork": artwork,
+    }
+
+
+def now_playing_payload(activity, activity_id=""):
     room_on = bool(activity and activity != "Power Off")
     denon = ha_record(DENON_PLAYER) or {}
     denon_attrs = denon.get("attributes") or {}
@@ -954,19 +1022,41 @@ def now_playing_payload(activity):
             title = str(activity or "")
             artwork = activity_icon_artwork(activity)
     elif room_on:
-        record = activity_playing_record(activity, states)
-        if record and player_has_picture(record):
-            attrs = record.get("attributes") or {}
-            title = str(attrs.get("media_title") or attrs.get("app_name") or activity or "").strip()
-            detail = str(attrs.get("app_name") or activity or "").strip()
+        apple_playing = None
+        if activity_id and activity_plays_on_apple_tv(activity_id):
+            apple_playing = apple_tv_playing_payload(activity)
+        if apple_playing:
             kind = "activity"
-            artwork = artwork_for_player(record.get("entity_id"))
+            title = apple_playing.get("title") or str(activity or "")
+            detail = apple_playing.get("detail") or ""
+            artwork = apple_playing.get("artwork") or activity_icon_artwork(activity)
         else:
-            kind = "activity"
-            title = str(activity or "")
-            artwork = activity_icon_artwork(activity)
+            record = activity_playing_record(activity, states)
+            attrs = (record or {}).get("attributes") or {}
+            media_title = str(attrs.get("media_title") or "").strip()
+            if record and (media_title or player_has_picture(record)):
+                title = media_title or str(attrs.get("app_name") or activity or "").strip()
+                detail = str(attrs.get("media_artist") or attrs.get("app_name") or activity or "").strip()
+                kind = "activity"
+                artwork = artwork_for_player(record.get("entity_id")) if player_has_picture(record) else activity_icon_artwork(activity)
+            else:
+                kind = "activity"
+                title = str(activity or "")
+                artwork = activity_icon_artwork(activity)
     if not artwork and room_on:
         artwork = activity_icon_artwork(activity)
+    seek = {"seek": False, "position": None, "duration": None, "state": ""}
+    if room_on:
+        player = activity_player(activity)
+        if player:
+            seek = ha_seek_info(player)
+            seek.pop("player", None)
+        else:
+            match_id = activity_id
+            if not match_id:
+                match = find_activity(read_json(CACHE, {}), activity) if activity else None
+                match_id = (match or {}).get("entity_id") or ""
+            seek = seek_payload(activity, match_id)
     return {
         "room_on": room_on,
         "kind": kind,
@@ -976,7 +1066,151 @@ def now_playing_payload(activity):
         "muted": muted,
         "volume_label": volume_label,
         "artwork": artwork,
+        "seek": bool(seek.get("seek")),
+        "position": seek.get("position"),
+        "duration": seek.get("duration"),
+        "media_state": seek.get("state") or "",
     }
+
+
+def _seconds(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number < 0:
+        return None
+    return number
+
+
+def activity_name_for_id(entity_id):
+    cache = read_json(CACHE, {})
+    for item in cache.get("activities") or []:
+        if item.get("entity_id") == entity_id or item.get("name") == entity_id:
+            return item.get("name") or ""
+    return ""
+
+
+def ha_seek_info(entity_id):
+    record = ha_record(entity_id) if entity_id else None
+    if not record:
+        return {"seek": False, "position": None, "duration": None, "state": ""}
+    attrs = record.get("attributes") or {}
+    try:
+        features = int(attrs.get("supported_features") or 0)
+    except (TypeError, ValueError):
+        features = 0
+    position = _seconds(attrs.get("media_position"))
+    duration = _seconds(attrs.get("media_duration"))
+    can_seek = bool(features & MEDIA_SEEK) and position is not None and duration is not None and duration > 0
+    return {
+        "seek": can_seek,
+        "position": position,
+        "duration": duration,
+        "state": str(record.get("state") or ""),
+        "player": entity_id,
+    }
+
+
+def remote_activity_media_entity(activity_id):
+    if not activity_id or not REMOTE:
+        return ""
+    for button in ("PLAY", "PREV", "NEXT", "STOP", "PAUSE"):
+        status, mapping = http_json(
+            "GET",
+            f"http://{REMOTE}/api/activities/{quote(activity_id, safe='')}/buttons/{quote(button, safe='')}",
+            headers=remote_headers(),
+        )
+        entity_id = ((mapping or {}).get("short_press") or {}).get("entity_id") or ""
+        if status == 200 and entity_id:
+            return entity_id
+    return ""
+
+
+def remote_seek_info(entity_id):
+    if not entity_id or not REMOTE:
+        return {"seek": False, "position": None, "duration": None, "state": ""}
+    status, record = http_json(
+        "GET",
+        f"http://{REMOTE}/api/entities/{quote(entity_id, safe='')}",
+        headers=remote_headers(),
+    )
+    if status != 200 or not isinstance(record, dict):
+        return {"seek": False, "position": None, "duration": None, "state": ""}
+    features = record.get("features") or []
+    attrs = record.get("attributes") or {}
+    position = _seconds(attrs.get("media_position"))
+    duration = _seconds(attrs.get("media_duration"))
+    can_seek = "seek" in features and position is not None and duration is not None and duration > 0
+    return {
+        "seek": can_seek,
+        "position": position,
+        "duration": duration,
+        "state": str(attrs.get("state") or ""),
+        "remote_entity": entity_id,
+    }
+
+
+def seek_payload(activity_name, activity_id=""):
+    player = activity_player(activity_name)
+    info = ha_seek_info(player) if player else {"seek": False, "position": None, "duration": None, "state": ""}
+    alive, _version = remote_alive()
+    remote_entity = remote_activity_media_entity(activity_id) if alive and activity_id else ""
+    remote = remote_seek_info(remote_entity) if remote_entity else None
+    if remote and remote.get("seek"):
+        if not info.get("seek"):
+            info = remote
+        else:
+            if info.get("position") is None:
+                info["position"] = remote.get("position")
+            if not info.get("duration"):
+                info["duration"] = remote.get("duration")
+            info["remote_entity"] = remote_entity
+    elif remote_entity:
+        info["remote_entity"] = remote_entity
+    info["seek"] = bool(info.get("seek"))
+    info.pop("player", None)
+    info.pop("remote_entity", None)
+    return info
+
+
+def send_seek(position, activity_id="", activity_name=""):
+    target = _seconds(position)
+    if target is None:
+        return {"ok": False, "error": "Seek position must be a number of seconds."}
+    cache = read_json(CACHE, {})
+    alive, _version = remote_alive()
+    if activity_id:
+        activity_id = resolve_activity_id(activity_id)
+        activity_name = activity_name or activity_name_for_id(activity_id)
+    if not activity_name:
+        activity_name = shown_activity(cache, alive) or ""
+    if activity_name and not activity_id:
+        match = find_activity(cache, activity_name)
+        activity_id = (match or {}).get("entity_id") or ""
+    info = seek_payload(activity_name, activity_id)
+    if not info.get("seek"):
+        return {"ok": False, "error": "This activity cannot seek."}
+    duration = info.get("duration")
+    if duration is not None and target > duration:
+        target = duration
+    if alive and activity_id:
+        remote_entity = remote_activity_media_entity(activity_id)
+        if remote_entity:
+            for cmd_id in ("media_player.seek", "seek"):
+                send_status, _body = http_json(
+                    "PUT",
+                    f"http://{REMOTE}/api/entities/{quote(remote_entity, safe='')}/command",
+                    {"cmd_id": cmd_id, "params": {"media_position": target}},
+                    headers=remote_headers(),
+                    timeout=8,
+                )
+                if send_status in (200, 204):
+                    return {"ok": True, "position": target}
+    player = activity_player(activity_name)
+    if player and ha_service("media_player", "media_seek", player, {"seek_position": target}):
+        return {"ok": True, "position": target}
+    return {"ok": False, "error": "Seek failed."}
 
 
 def ha_service(domain, service, entity_id, extra=None):
@@ -1042,7 +1276,7 @@ def activity_choices(cache):
         seen[name] = seen.get(name, 0) + 1
         label = name if seen[name] == 1 else f"{name} {seen[name]}"
         items.append({
-            "name": name,
+            "name": label,
             "label": label,
             "entity_id": item.get("entity_id") or "",
             "icon": item.get("icon") or "",
@@ -1235,6 +1469,15 @@ BUTTON_LABELS = {
 }
 REPEAT_BUTTONS = {"DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "CHANNEL_UP", "CHANNEL_DOWN", "PREV", "NEXT"}
 PLAYBACK_BUTTONS = {"PLAY", "PAUSE", "STOP", "PREV", "NEXT", "RECORD"}
+# The installed app only draws these four labels in its playback row.
+# Other mapped media labels stay visible by leaving the playback group.
+APP_PLAYBACK_ROW = {"Record", "Rewind", "Play/Pause", "Fast Forward"}
+MEDIA_LABELS = APP_PLAYBACK_ROW | {"Previous", "Next", "Stop", "Play", "Pause", "Eject"}
+MEDIA_SEEK = 2
+
+
+def playback_group(label):
+    return "playback" if label in APP_PLAYBACK_ROW else ""
 
 
 def playback_label(button, command):
@@ -1305,13 +1548,52 @@ def sky_channel_artwork(channel):
     return artwork_id if artwork_id and artwork_ready(artwork_id) else ""
 
 
+LONG_PRESS_LABELS = {
+    "APP_SWITCHER": "App Switcher",
+    "SWIPE_UP": "Swipe Up",
+    "SWIPE_DOWN": "Swipe Down",
+    "SWIPE_LEFT": "Swipe Left",
+    "SWIPE_RIGHT": "Swipe Right",
+    "AUDYSSEY_LFC": "Audyssey On",
+    "AUDYSSEY_LFC_OFF": "Audyssey Off",
+    "AUDYSSEY_LFC_TOGGLE": "Audyssey",
+    "PS": "PS",
+    "BACK": "Back",
+    "I": "Info",
+    "DISPLAY": "Display",
+    "MENU_POP_UP": "Popup",
+    "help": "Help",
+    "media_player.info": "Info",
+}
+
+
+def long_press_label(button, command, short_label):
+    cmd = str((command or {}).get("cmd_id") or "")
+    param = str(((command or {}).get("params") or {}).get("command") or "")
+    for key in (cmd, param):
+        if key in LONG_PRESS_LABELS:
+            return LONG_PRESS_LABELS[key]
+    play = playback_label(button, command)
+    if play and play != short_label and play != BUTTON_LABELS.get(button, button):
+        return play
+    if is_playback_command(command):
+        return play
+    base = short_label or BUTTON_LABELS.get(button, button)
+    return (base + " hold") if base else ""
+
+
 def command_label(item):
     text = item.get("text")
     if isinstance(text, dict):
         text = text.get("en") or text.get("en_US") or next(iter(text.values()), "")
     if text:
         return str(text)
-    cmd = ((item.get("command") or {}).get("params") or {}).get("command") or (item.get("command") or {}).get("cmd_id") or ""
+    command = item.get("command") or {}
+    params = command.get("params") or {}
+    source = str(params.get("source") or params.get("channel") or "").strip()
+    if source:
+        return source
+    cmd = params.get("command") or command.get("cmd_id") or ""
     mapped = str(sky_channel_entry(command=cmd).get("name") or "")
     if mapped:
         return mapped
@@ -1320,9 +1602,28 @@ def command_label(item):
         return names[str(cmd).lower()]
     if str(cmd).isdigit():
         return str(cmd)
+    known = {
+        "media_player.play_pause": "Play/Pause",
+        "media_player.previous": "Previous",
+        "media_player.next": "Next",
+        "media_player.play": "Play",
+        "media_player.pause": "Pause",
+        "media_player.stop": "Stop",
+        "media_player.fast_forward": "Fast Forward",
+        "media_player.rewind": "Rewind",
+    }
+    if str(cmd) in known:
+        return known[str(cmd)]
     icon = str(item.get("icon") or "")
+    mapped_icon = str(sky_channel_entry(channel=icon).get("name") or "")
+    if mapped_icon:
+        return mapped_icon
     if icon.startswith("uc:") and icon[3:].isdigit():
         return icon[3:]
+    if icon == "uc:map-pin":
+        return "Pin"
+    if cmd:
+        return "Shortcut"
     return ""
 
 
@@ -1420,7 +1721,7 @@ def activity_controls(entity_id):
     if not alive:
         cached = cached_activity_controls(entity_id)
         if cached:
-            return cached
+            return attach_seek(entity_id, cached)
         return {"ok": False, "error": "Activity controls did not load."}
     payload = fetch_activity_controls(entity_id)
     if payload.get("ok"):
@@ -1428,8 +1729,19 @@ def activity_controls(entity_id):
         return payload
     cached = cached_activity_controls(entity_id)
     if cached:
-        return cached
+        return attach_seek(entity_id, cached)
     return payload
+
+
+def attach_seek(entity_id, payload):
+    name = activity_name_for_id(entity_id)
+    seek = seek_payload(name, entity_id)
+    updated = dict(payload)
+    updated["seek"] = bool(seek.get("seek"))
+    updated["position"] = seek.get("position")
+    updated["duration"] = seek.get("duration")
+    updated["media_state"] = seek.get("state") or ""
+    return updated
 
 
 def fetch_activity_controls(entity_id):
@@ -1449,23 +1761,39 @@ def fetch_activity_controls(entity_id):
                 continue
             if short.get("cmd_id") and short.get("cmd_id") not in SKIP_COMMANDS:
                 label = playback_label(button, short) if button in PLAYBACK_BUTTONS else BUTTON_LABELS.get(button, button)
+                if str(short.get("cmd_id") or "") == "PS" or str(((short.get("params") or {}).get("command") or "")) == "PS":
+                    label = "PS"
                 buttons.append({
                     "id": "button:" + button,
                     "label": label,
                     "repeat": button in REPEAT_BUTTONS,
-                    "group": "playback" if button in PLAYBACK_BUTTONS else "",
+                    "group": playback_group(label) if button in PLAYBACK_BUTTONS else "",
                 })
             long = item.get("long_press") or {}
-            if button in PLAYBACK_BUTTONS and long.get("cmd_id") and long.get("cmd_id") not in SKIP_COMMANDS and long.get("cmd_id") not in ("TURN_SCREEN_OFF", "TURN_SCREEN_ON"):
-                long_label = playback_label(button, long)
-                short_label = playback_label(button, short) if short.get("cmd_id") else ""
-                if is_playback_command(long) and long_label != short_label:
+            long_cmd = str(long.get("cmd_id") or "")
+            if long_cmd and long_cmd not in SKIP_COMMANDS and long_cmd not in ("TURN_SCREEN_OFF", "TURN_SCREEN_ON"):
+                short_label = ""
+                if short.get("cmd_id"):
+                    short_label = playback_label(button, short) if button in PLAYBACK_BUTTONS else BUTTON_LABELS.get(button, button)
+                    if str(short.get("cmd_id") or "") == "PS":
+                        short_label = "PS"
+                long_label = long_press_label(button, long, short_label)
+                same_command = short.get("cmd_id") == long.get("cmd_id") and (short.get("params") or {}) == (long.get("params") or {})
+                if long_label and long_label != short_label and not same_command and not command_turns_playstation_off(long.get("entity_id"), long_cmd, long.get("params")):
+                    if any(existing.get("label") == long_label for existing in buttons):
+                        long_label = long_label + " hold"
                     buttons.append({
                         "id": "button:" + button + ":long",
                         "label": long_label,
                         "repeat": False,
-                        "group": "playback",
+                        "group": playback_group(long_label) if is_playback_command(long) else "",
                     })
+    seen_labels = set()
+    for item in buttons:
+        label = item.get("label") or ""
+        if label in seen_labels:
+            item["label"] = label + " hold"
+        seen_labels.add(item.get("label") or "")
     pages = []
     ustatus, ui = http_json("GET", f"http://{REMOTE}/api/activities/{quote(entity_id, safe='')}/ui", headers=remote_headers())
     if ustatus == 200 and isinstance(ui, dict):
@@ -1488,7 +1816,7 @@ def fetch_activity_controls(entity_id):
                 if not cmd or cmd in SKIP_COMMANDS or "power-off" in icon:
                     continue
                 label = command_label(item)
-                if not label or label.lower() in ("off", "power off", "power"):
+                if not label or label.lower() in ("off", "power off", "power", "screen on", "screen off"):
                     continue
                 if command_turns_playstation_off(command.get("entity_id"), cmd, command.get("params")):
                     continue
@@ -1514,11 +1842,23 @@ def fetch_activity_controls(entity_id):
     stop = None
     if status == 200 and isinstance(mapping, list):
         stop = next((item for item in mapping if item.get("button") == "STOP"), None)
-    screen = bool(stop and ((stop.get("short_press") or {}).get("cmd_id") == "TURN_SCREEN_ON" or (stop.get("long_press") or {}).get("cmd_id") == "TURN_SCREEN_OFF"))
+    screen = True
     volume = False
     if status == 200 and isinstance(mapping, list):
         volume = any(item.get("button") in ("VOLUME_UP", "VOLUME_DOWN") and (item.get("short_press") or {}).get("cmd_id") for item in mapping)
-    return {"ok": True, "buttons": buttons, "pages": pages, "volume": volume, "screen": screen}
+    name = activity_name_for_id(entity_id)
+    seek = seek_payload(name, entity_id)
+    return {
+        "ok": True,
+        "buttons": buttons,
+        "pages": pages,
+        "volume": volume,
+        "screen": screen,
+        "seek": bool(seek.get("seek")),
+        "position": seek.get("position"),
+        "duration": seek.get("duration"),
+        "media_state": seek.get("state") or "",
+    }
 
 
 def send_activity_control(entity_id, control_id):
@@ -1799,9 +2139,10 @@ def status_payload():
     return {
         "remote_awake": alive,
         "firmware": (version or {}).get("os"),
-        "activity": shown_activity(cache, alive),
+        "activity": activity_choice_label(cache, shown_activity_id(cache, alive), shown_activity(cache, alive) or ""),
+        "activity_id": shown_activity_id(cache, alive),
         "artwork": current_artwork(cache, alive),
-        "now_playing": now_playing_payload(shown_activity(cache, alive)),
+        "now_playing": now_playing_payload(shown_activity(cache, alive), shown_activity_id(cache, alive)),
         "activities": activity_choices(cache),
         "pending": pending,
         "sub_dock": any_dock,
@@ -1857,12 +2198,14 @@ class Handler(BaseHTTPRequestHandler):
             cache = read_json(CACHE, {})
             alive, _version = remote_alive()
             activity = shown_activity(cache, alive)
+            activity_id = shown_activity_id(cache, alive)
             self._send(200, {
                 "ok": True,
                 "remote_awake": alive,
-                "activity": activity,
+                "activity": activity_choice_label(cache, activity_id, activity or ""),
+                "activity_id": activity_id,
                 "artwork": current_artwork(cache, alive),
-                "now_playing": now_playing_payload(activity),
+                "now_playing": now_playing_payload(activity, activity_id),
                 "activities": [],
                 "lights": [],
             })
@@ -1937,6 +2280,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/control":
             self._send(200, send_activity_control(str(body.get("entity_id") or ""), str(body.get("control") or "")))
+            return
+        if path == "/api/seek":
+            self._send(200, send_seek(body.get("position"), str(body.get("entity_id") or ""), str(body.get("name") or "")))
             return
         if path == "/api/power":
             self._send(200, send_power_off())

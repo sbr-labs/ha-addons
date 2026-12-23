@@ -4,6 +4,40 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.15] - 2026-12-23
+
+### Changed
+- Every activity shows Screen on and Screen off at the top, matching Sky Q.
+
+## Living Room Remote [1.0.14] - 2026-12-23
+
+### Fixed
+- When two activities share a name, the phone follows the one that is on,
+  including its buttons and now-playing info.
+
+## Living Room Remote [1.0.13] - 2026-12-23
+
+### Fixed
+- TV apps that play through Apple TV show the Apple TV title and artwork when
+  the Apple TV player provides them.
+
+## Living Room Remote [1.0.12] - 2026-12-23
+
+### Fixed
+- Icon-only activity page buttons keep a label, including Sky channel
+  shortcuts that only store the channel in the command.
+- The PlayStation Record button is labelled PS, matching the Remote 3 command.
+- Mapped long-press commands are available as their own buttons.
+
+## Living Room Remote [1.0.11] - 2026-12-23
+
+### Added
+- Mapped Previous, Next, Stop, Play, and Pause buttons stay visible when the
+  installed app playback row only draws Record, Rewind, Play/Pause, and Fast
+  Forward.
+- The phone page shows a media time slider when Home Assistant or the Remote 3
+  can seek the current activity.
+
 ## Living Room Remote [1.0.6] - 2026-12-23
 
 ### Added
