@@ -24,9 +24,14 @@ Set the Remote 3 address and each dock address in the add-on Configuration tab. 
 
 On the home Wi-Fi, open `http://<home-assistant-lan-ip>:8793`.
 
-## Edit the page
+## Setup
 
-The Home Assistant Configuration tab cannot show a live Home Assistant entity picker. Open the phone page, tap **Edit**, choose the devices, lights, buttons, and section order, then tap **Save layout**. The saved layout stays in the add-on data. The first start copies the current Configuration choices into that layout, so an existing setup stays in place until someone saves a change.
+1. Install the add-on and set the Remote 3 address on the Configuration tab.
+2. Leave the device fields blank to use the common defaults: LG or webOS television, Denon receiver, Sky Q, Apple TV, PlayStation, and Blu-ray, when those Home Assistant items can be recognised by name.
+3. Start the add-on and open the web page.
+4. Tap **Edit** to pick any Home Assistant item, change lights and buttons, and save the layout.
+
+The Home Assistant Configuration tab cannot show a live entity picker. **Edit** is where a user chooses their own devices, buttons, and layout. An existing saved layout is kept.
 
 The Configuration tab still holds the Remote 3 address, dock addresses, and the first entity values used to seed the page.
 
