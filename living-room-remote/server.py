@@ -967,6 +967,15 @@ def now_playing_payload(activity):
             artwork = activity_icon_artwork(activity)
     if not artwork and room_on:
         artwork = activity_icon_artwork(activity)
+    seek = {"seek": False, "position": None, "duration": None, "state": ""}
+    if room_on:
+        player = activity_player(activity)
+        if player:
+            seek = ha_seek_info(player)
+            seek.pop("player", None)
+        else:
+            match = find_activity(read_json(CACHE, {}), activity) if activity else None
+            seek = seek_payload(activity, (match or {}).get("entity_id") or "")
     return {
         "room_on": room_on,
         "kind": kind,
@@ -976,7 +985,151 @@ def now_playing_payload(activity):
         "muted": muted,
         "volume_label": volume_label,
         "artwork": artwork,
+        "seek": bool(seek.get("seek")),
+        "position": seek.get("position"),
+        "duration": seek.get("duration"),
+        "media_state": seek.get("state") or "",
     }
+
+
+def _seconds(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number < 0:
+        return None
+    return number
+
+
+def activity_name_for_id(entity_id):
+    cache = read_json(CACHE, {})
+    for item in cache.get("activities") or []:
+        if item.get("entity_id") == entity_id or item.get("name") == entity_id:
+            return item.get("name") or ""
+    return ""
+
+
+def ha_seek_info(entity_id):
+    record = ha_record(entity_id) if entity_id else None
+    if not record:
+        return {"seek": False, "position": None, "duration": None, "state": ""}
+    attrs = record.get("attributes") or {}
+    try:
+        features = int(attrs.get("supported_features") or 0)
+    except (TypeError, ValueError):
+        features = 0
+    position = _seconds(attrs.get("media_position"))
+    duration = _seconds(attrs.get("media_duration"))
+    can_seek = bool(features & MEDIA_SEEK) and position is not None and duration is not None and duration > 0
+    return {
+        "seek": can_seek,
+        "position": position,
+        "duration": duration,
+        "state": str(record.get("state") or ""),
+        "player": entity_id,
+    }
+
+
+def remote_activity_media_entity(activity_id):
+    if not activity_id or not REMOTE:
+        return ""
+    for button in ("PLAY", "PREV", "NEXT", "STOP", "PAUSE"):
+        status, mapping = http_json(
+            "GET",
+            f"http://{REMOTE}/api/activities/{quote(activity_id, safe='')}/buttons/{quote(button, safe='')}",
+            headers=remote_headers(),
+        )
+        entity_id = ((mapping or {}).get("short_press") or {}).get("entity_id") or ""
+        if status == 200 and entity_id:
+            return entity_id
+    return ""
+
+
+def remote_seek_info(entity_id):
+    if not entity_id or not REMOTE:
+        return {"seek": False, "position": None, "duration": None, "state": ""}
+    status, record = http_json(
+        "GET",
+        f"http://{REMOTE}/api/entities/{quote(entity_id, safe='')}",
+        headers=remote_headers(),
+    )
+    if status != 200 or not isinstance(record, dict):
+        return {"seek": False, "position": None, "duration": None, "state": ""}
+    features = record.get("features") or []
+    attrs = record.get("attributes") or {}
+    position = _seconds(attrs.get("media_position"))
+    duration = _seconds(attrs.get("media_duration"))
+    can_seek = "seek" in features and position is not None and duration is not None and duration > 0
+    return {
+        "seek": can_seek,
+        "position": position,
+        "duration": duration,
+        "state": str(attrs.get("state") or ""),
+        "remote_entity": entity_id,
+    }
+
+
+def seek_payload(activity_name, activity_id=""):
+    player = activity_player(activity_name)
+    info = ha_seek_info(player) if player else {"seek": False, "position": None, "duration": None, "state": ""}
+    alive, _version = remote_alive()
+    remote_entity = remote_activity_media_entity(activity_id) if alive and activity_id else ""
+    remote = remote_seek_info(remote_entity) if remote_entity else None
+    if remote and remote.get("seek"):
+        if not info.get("seek"):
+            info = remote
+        else:
+            if info.get("position") is None:
+                info["position"] = remote.get("position")
+            if not info.get("duration"):
+                info["duration"] = remote.get("duration")
+            info["remote_entity"] = remote_entity
+    elif remote_entity:
+        info["remote_entity"] = remote_entity
+    info["seek"] = bool(info.get("seek"))
+    info.pop("player", None)
+    info.pop("remote_entity", None)
+    return info
+
+
+def send_seek(position, activity_id="", activity_name=""):
+    target = _seconds(position)
+    if target is None:
+        return {"ok": False, "error": "Seek position must be a number of seconds."}
+    cache = read_json(CACHE, {})
+    alive, _version = remote_alive()
+    if activity_id:
+        activity_id = resolve_activity_id(activity_id)
+        activity_name = activity_name or activity_name_for_id(activity_id)
+    if not activity_name:
+        activity_name = shown_activity(cache, alive) or ""
+    if activity_name and not activity_id:
+        match = find_activity(cache, activity_name)
+        activity_id = (match or {}).get("entity_id") or ""
+    info = seek_payload(activity_name, activity_id)
+    if not info.get("seek"):
+        return {"ok": False, "error": "This activity cannot seek."}
+    duration = info.get("duration")
+    if duration is not None and target > duration:
+        target = duration
+    if alive and activity_id:
+        remote_entity = remote_activity_media_entity(activity_id)
+        if remote_entity:
+            for cmd_id in ("media_player.seek", "seek"):
+                send_status, _body = http_json(
+                    "PUT",
+                    f"http://{REMOTE}/api/entities/{quote(remote_entity, safe='')}/command",
+                    {"cmd_id": cmd_id, "params": {"media_position": target}},
+                    headers=remote_headers(),
+                    timeout=8,
+                )
+                if send_status in (200, 204):
+                    return {"ok": True, "position": target}
+    player = activity_player(activity_name)
+    if player and ha_service("media_player", "media_seek", player, {"seek_position": target}):
+        return {"ok": True, "position": target}
+    return {"ok": False, "error": "Seek failed."}
 
 
 def ha_service(domain, service, entity_id, extra=None):
@@ -1235,6 +1388,15 @@ BUTTON_LABELS = {
 }
 REPEAT_BUTTONS = {"DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "CHANNEL_UP", "CHANNEL_DOWN", "PREV", "NEXT"}
 PLAYBACK_BUTTONS = {"PLAY", "PAUSE", "STOP", "PREV", "NEXT", "RECORD"}
+# The installed app only draws these four labels in its playback row.
+# Other mapped media labels stay visible by leaving the playback group.
+APP_PLAYBACK_ROW = {"Record", "Rewind", "Play/Pause", "Fast Forward"}
+MEDIA_LABELS = APP_PLAYBACK_ROW | {"Previous", "Next", "Stop", "Play", "Pause", "Eject"}
+MEDIA_SEEK = 2
+
+
+def playback_group(label):
+    return "playback" if label in APP_PLAYBACK_ROW else ""
 
 
 def playback_label(button, command):
@@ -1420,7 +1582,7 @@ def activity_controls(entity_id):
     if not alive:
         cached = cached_activity_controls(entity_id)
         if cached:
-            return cached
+            return attach_seek(entity_id, cached)
         return {"ok": False, "error": "Activity controls did not load."}
     payload = fetch_activity_controls(entity_id)
     if payload.get("ok"):
@@ -1428,8 +1590,19 @@ def activity_controls(entity_id):
         return payload
     cached = cached_activity_controls(entity_id)
     if cached:
-        return cached
+        return attach_seek(entity_id, cached)
     return payload
+
+
+def attach_seek(entity_id, payload):
+    name = activity_name_for_id(entity_id)
+    seek = seek_payload(name, entity_id)
+    updated = dict(payload)
+    updated["seek"] = bool(seek.get("seek"))
+    updated["position"] = seek.get("position")
+    updated["duration"] = seek.get("duration")
+    updated["media_state"] = seek.get("state") or ""
+    return updated
 
 
 def fetch_activity_controls(entity_id):
@@ -1453,7 +1626,7 @@ def fetch_activity_controls(entity_id):
                     "id": "button:" + button,
                     "label": label,
                     "repeat": button in REPEAT_BUTTONS,
-                    "group": "playback" if button in PLAYBACK_BUTTONS else "",
+                    "group": playback_group(label) if button in PLAYBACK_BUTTONS else "",
                 })
             long = item.get("long_press") or {}
             if button in PLAYBACK_BUTTONS and long.get("cmd_id") and long.get("cmd_id") not in SKIP_COMMANDS and long.get("cmd_id") not in ("TURN_SCREEN_OFF", "TURN_SCREEN_ON"):
@@ -1464,7 +1637,7 @@ def fetch_activity_controls(entity_id):
                         "id": "button:" + button + ":long",
                         "label": long_label,
                         "repeat": False,
-                        "group": "playback",
+                        "group": playback_group(long_label),
                     })
     pages = []
     ustatus, ui = http_json("GET", f"http://{REMOTE}/api/activities/{quote(entity_id, safe='')}/ui", headers=remote_headers())
@@ -1518,7 +1691,19 @@ def fetch_activity_controls(entity_id):
     volume = False
     if status == 200 and isinstance(mapping, list):
         volume = any(item.get("button") in ("VOLUME_UP", "VOLUME_DOWN") and (item.get("short_press") or {}).get("cmd_id") for item in mapping)
-    return {"ok": True, "buttons": buttons, "pages": pages, "volume": volume, "screen": screen}
+    name = activity_name_for_id(entity_id)
+    seek = seek_payload(name, entity_id)
+    return {
+        "ok": True,
+        "buttons": buttons,
+        "pages": pages,
+        "volume": volume,
+        "screen": screen,
+        "seek": bool(seek.get("seek")),
+        "position": seek.get("position"),
+        "duration": seek.get("duration"),
+        "media_state": seek.get("state") or "",
+    }
 
 
 def send_activity_control(entity_id, control_id):
@@ -1937,6 +2122,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/control":
             self._send(200, send_activity_control(str(body.get("entity_id") or ""), str(body.get("control") or "")))
+            return
+        if path == "/api/seek":
+            self._send(200, send_seek(body.get("position"), str(body.get("entity_id") or ""), str(body.get("name") or "")))
             return
         if path == "/api/power":
             self._send(200, send_power_off())

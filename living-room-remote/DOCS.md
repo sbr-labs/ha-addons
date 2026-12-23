@@ -21,3 +21,5 @@ Universal Remote 3 finds this add-on on the home network. If discovery fails, op
 ## Fallback
 
 While the Remote 3 is awake, this add-on sends commands to the remote. While the remote is asleep or flat, the add-on keeps the last activity and saved buttons, and uses Home Assistant and the dock assigned on the Remote 3 for fallback commands.
+
+Mapped media buttons such as Previous, Next, and Stop stay on the phone page. When the current activity can seek, the page shows a media time slider.

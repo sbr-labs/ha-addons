@@ -54,6 +54,9 @@
     .grid { margin-top: 10px; }
     .blocked { color: #ffb4a8; font-size: 13px; }
     #bottomSpace { height: 24px; }
+    .seekBox { margin-top: 12px; background: #161618; border-radius: 16px; padding: 12px; }
+    .seekTimes { display: flex; justify-content: space-between; font-size: 13px; color: #c7c7cc; margin-top: 6px; }
+    input[type="range"] { width: 100%; accent-color: #0a84ff; }
   </style>
 </head>
 <body>
@@ -357,8 +360,10 @@
       ['Channel −', 'Channel +'].forEach(label => { if (byLabel[label]) channels.appendChild(makeButton(byLabel[label])); });
       channels.style.display = channels.children.length ? 'grid' : 'none';
       const placed = new Set(['Back', 'Home', 'Up', 'Left', 'OK', 'Right', 'Down', 'Channel +', 'Channel −']);
-      const playback = buttons.filter(item => item.group === 'playback');
-      const rest = buttons.filter(item => !placed.has(item.label) && item.group !== 'playback');
+      const mediaLabels = ['Previous', 'Rewind', 'Play', 'Pause', 'Play/Pause', 'Stop', 'Fast Forward', 'Next', 'Record', 'Eject'];
+      const playback = mediaLabels.map(label => byLabel[label]).filter(Boolean);
+      buttons.filter(item => item.group === 'playback' && !playback.includes(item)).forEach(item => playback.push(item));
+      const rest = buttons.filter(item => !placed.has(item.label) && item.group !== 'playback' && !mediaLabels.includes(item.label));
       if (playback.length) {
         const title = document.createElement('div');
         title.className = 'heading';
@@ -369,6 +374,7 @@
         playback.forEach(item => grid.appendChild(makeButton(item)));
         extras.appendChild(grid);
       }
+      if (data.seek && data.duration) renderSeek(extras, data);
       if (rest.length) {
         const title = document.createElement('div');
         title.className = 'heading';
@@ -391,6 +397,46 @@
       });
       document.getElementById('volumeRocker').style.display = data.volume ? 'grid' : 'none';
       document.getElementById('screen').style.display = data.screen ? '' : 'none';
+    }
+
+    function clock(seconds) {
+      const total = Math.max(0, Math.floor(Number(seconds) || 0));
+      const mins = Math.floor(total / 60);
+      const secs = String(total % 60).padStart(2, '0');
+      return mins + ':' + secs;
+    }
+
+    function renderSeek(parent, data) {
+      const box = document.createElement('div');
+      box.className = 'seekBox';
+      const title = document.createElement('div');
+      title.className = 'heading';
+      title.textContent = 'Media time';
+      title.style.marginTop = '0';
+      const slider = document.createElement('input');
+      slider.type = 'range';
+      slider.min = '0';
+      slider.max = String(Math.floor(data.duration));
+      slider.step = '1';
+      slider.value = String(Math.floor(data.position || 0));
+      slider.disabled = !remoteAwake;
+      const times = document.createElement('div');
+      times.className = 'seekTimes';
+      const now = document.createElement('span');
+      const end = document.createElement('span');
+      now.textContent = clock(slider.value);
+      end.textContent = clock(data.duration);
+      times.appendChild(now);
+      times.appendChild(end);
+      slider.addEventListener('input', () => { now.textContent = clock(slider.value); });
+      slider.addEventListener('change', async () => {
+        const result = await api('/api/seek', {entity_id: activityEl.value, position: Number(slider.value)});
+        show(result.ok ? ('Seek ' + clock(slider.value)) : (result.error || 'Seek failed'));
+      });
+      box.appendChild(title);
+      box.appendChild(slider);
+      box.appendChild(times);
+      parent.appendChild(box);
     }
 
     function bindControl(btn, item) {

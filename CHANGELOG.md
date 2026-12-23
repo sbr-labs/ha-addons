@@ -4,6 +4,15 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.11] - 2026-12-23
+
+### Added
+- Mapped Previous, Next, Stop, Play, and Pause buttons stay visible when the
+  installed app playback row only draws Record, Rewind, Play/Pause, and Fast
+  Forward.
+- The phone page shows a media time slider when Home Assistant or the Remote 3
+  can seek the current activity.
+
 ## Living Room Remote [1.0.6] - 2026-12-23
 
 ### Added

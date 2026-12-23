@@ -50,7 +50,7 @@ The add-on serves the same API the page and the app already use:
 - `GET /api/controls?entity_id=`
 - `GET /api/artwork?id=` — activity or button artwork, served by this add-on
 - `GET /api/power` — power plan only
-- `POST /api/activity`, `/api/button`, `/api/control`, `/api/fallback`, `/api/screen`, `/api/power`, `/api/ir`, `/api/wake`
+- `POST /api/activity`, `/api/button`, `/api/control`, `/api/seek`, `/api/fallback`, `/api/screen`, `/api/power`, `/api/ir`, `/api/wake`
 
 While the remote is awake, commands go to the Remote 3. While it is asleep, activity buttons stay visible and disabled, volume can use the configured AVR through Home Assistant, lights use the configured Home Assistant entities, Screen uses the configured screen buttons, and cached learned Blu Ray Display, Info, or cursor commands can go through a configured dock.
 
