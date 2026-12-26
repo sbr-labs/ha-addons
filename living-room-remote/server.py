@@ -1360,13 +1360,13 @@ def _sky_soap(method):
     if not control:
         return {}
     payload = (
-        "<s:Envelope xmlns:s='http://schemas.xmlsoap.org/soap/envelope/' "
-        "s:encodingStyle='http://schemas.xmlsoap.org/soap/encoding/'>"
+        "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
+        "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
         f"<s:Body><u:{method} xmlns:u=\"urn:schemas-nds-com:service:SkyPlay:2\">"
-        "<InstanceID>0</InstanceID></u:{method}></s:Body></s:Envelope>"
+        f"<InstanceID>0</InstanceID></u:{method}></s:Body></s:Envelope>"
     ).encode()
     req = urllib.request.Request(control, data=payload, method="POST")
-    req.add_header("Content-Type", 'text/xml; charset="utf-8"')
+    req.add_header("Content-Type", "text/xml; charset=utf-8")
     req.add_header("SOAPACTION", f'"urn:schemas-nds-com:service:SkyPlay:2#{method}"')
     req.add_header("User-Agent", SKY_SOAP_AGENT)
     try:
