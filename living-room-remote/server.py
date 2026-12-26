@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import threading
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
@@ -124,7 +127,17 @@ OFF_COMMANDS = {
 }
 
 _lock = threading.Lock()
-_secrets = {"ha_url": "", "ha_token": "", "remote_key": "", "dock_passwords": []}
+_secrets = {"ha_url": "", "ha_token": "", "remote_key": "", "dock_passwords": [], "sky_host": ""}
+SKY_ACTIVITIES = {"Sky Q", "Netflix", "Prime", "BBC IPlayer", "DAZN", "Disney+", "YouTube TV"}
+SKY_SOAP_AGENT = "SKYPLUS_skyplus"
+SKY_EPG_HEADERS = {
+    "X-SkyOTT-Proposition": "SKYQ",
+    "X-SkyOTT-Provider": "SKY",
+    "X-SkyOTT-Territory": "GB",
+}
+_sky_cache = {"control": "", "control_at": 0.0, "epg": {}}
+_PVR_ID = re.compile(r"(P\d+)", re.I)
+_HEX_TAIL = re.compile(r"([0-9A-Fa-f]+)$")
 
 
 def _config_entries_path():
@@ -162,6 +175,33 @@ def _load_remote_secrets():
             passwords.append(password)
     _secrets["remote_key"] = entry.get("data", {}).get("apiKey") or ""
     _secrets["dock_passwords"] = passwords
+    _load_sky_host(data)
+
+
+def _load_sky_host(data=None):
+    if data is None:
+        path = _config_entries_path()
+        if path is None:
+            return
+        try:
+            data = json.loads(path.read_text())
+        except Exception:
+            return
+    chosen = ""
+    fallback = ""
+    for entry in (data.get("data") or {}).get("entries") or []:
+        if entry.get("domain") != "skyq":
+            continue
+        host = str((entry.get("data") or {}).get("host") or "").strip()
+        name = str((entry.get("data") or {}).get("name") or entry.get("title") or "")
+        if not host:
+            continue
+        if name == "Sky Q":
+            chosen = host
+            break
+        if "mini" not in name.lower() and not fallback:
+            fallback = host
+    _secrets["sky_host"] = chosen or fallback
 
 
 def artwork_paths(artwork_id):
@@ -396,6 +436,20 @@ def ha_state(entity_id):
     if status != 200 or not isinstance(body, dict):
         return None
     return {"state": body.get("state"), "name": (body.get("attributes") or {}).get("friendly_name")}
+
+
+def ha_record(entity_id):
+    if not entity_id:
+        return None
+    status, body = http_json(
+        "GET",
+        f"{_secrets['ha_url']}/api/states/{entity_id}",
+        headers=ha_headers(),
+        timeout=5,
+    )
+    if status != 200 or not isinstance(body, dict):
+        return None
+    return body
 
 
 def ha_service(domain, service, entity_id, extra=None):
@@ -1152,6 +1206,409 @@ def cache_learned_ir():
     return bool(learned)
 
 
+
+def volume_percent(value):
+    try:
+        level = float(value)
+    except (TypeError, ValueError):
+        return None
+    if level <= 1:
+        level *= 100
+    level = max(0, min(100, level))
+    rounded = round(level, 1)
+    return int(rounded) if float(rounded).is_integer() else rounded
+
+
+def _parse_updated_at(value):
+    if value in (None, ""):
+        return None
+    if isinstance(value, (int, float)):
+        stamp = float(value)
+        return stamp / 1000.0 if stamp > 10_000_000_000 else stamp
+    text = str(value).strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _player_state(record):
+    attrs = (record or {}).get("attributes") or {}
+    raw = str((record or {}).get("state") or attrs.get("state") or "").upper()
+    if raw in {"PLAYING", "PLAY"}:
+        return "PLAYING"
+    if raw in {"PAUSED", "PAUSE", "PAUSED_PLAYBACK"}:
+        return "PAUSED"
+    return raw
+
+
+def _player_seek(record):
+    attrs = (record or {}).get("attributes") or {}
+    features = attrs.get("supported_features")
+    if features is not None:
+        try:
+            return bool(int(features) & 2)
+        except (TypeError, ValueError):
+            return False
+    listed = (record or {}).get("features") or attrs.get("features") or []
+    return "seek" in listed
+
+
+def player_timeline(record):
+    if not record:
+        return None
+    attrs = record.get("attributes") if isinstance(record.get("attributes"), dict) else record
+    try:
+        duration = float(attrs.get("media_duration"))
+        position = float(attrs.get("media_position"))
+    except (TypeError, ValueError):
+        return None
+    if duration <= 0 or position < 0:
+        return None
+    state = _player_state(record)
+    updated = _parse_updated_at(attrs.get("media_position_updated_at"))
+    if state == "PLAYING" and updated:
+        position = position + max(0.0, time.time() - updated)
+    position = min(max(position, 0.0), duration)
+    return {
+        "position": position,
+        "duration": duration,
+        "seek": _player_seek(record),
+        "media_state": "PLAYING" if state == "PLAYING" else ("PAUSED" if state == "PAUSED" else state),
+    }
+
+
+def remote_activity_player(activity):
+    cache = read_json(CACHE, {})
+    match = find_activity(cache, activity) if activity else None
+    entity_id = (match or {}).get("entity_id") or ""
+    if not entity_id or not REMOTE:
+        return None
+    status, mapping = http_json(
+        "GET",
+        f"http://{REMOTE}/api/activities/{quote(entity_id, safe='')}/buttons/PLAY",
+        headers=remote_headers(),
+        timeout=5,
+    )
+    player_id = str(((mapping.get("short_press") or {}).get("entity_id")) or "") if status == 200 and isinstance(mapping, dict) else ""
+    if not player_id:
+        return None
+    status, body = http_json(
+        "GET",
+        f"http://{REMOTE}/api/entities/{quote(player_id, safe='')}",
+        headers=remote_headers(),
+        timeout=5,
+    )
+    return body if status == 200 and isinstance(body, dict) else None
+
+
+def _xml_text(root, name):
+    for node in root.iter():
+        if node.tag.rsplit("}", 1)[-1] == name and node.text:
+            return node.text.strip()
+    return ""
+
+
+def _sky_control_url():
+    host = _secrets.get("sky_host") or ""
+    if not host:
+        return ""
+    now = time.time()
+    if _sky_cache["control"] and now - _sky_cache["control_at"] < 300:
+        return _sky_cache["control"]
+    for idx in (2, 5, 1, 3, 0, 4, 6, 7, 8, 9):
+        req = urllib.request.Request(
+            f"http://{host}:49153/description{idx}.xml",
+            headers={"User-Agent": SKY_SOAP_AGENT},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                raw = resp.read()
+        except Exception:
+            continue
+        try:
+            root = ET.fromstring(raw)
+        except ET.ParseError:
+            continue
+        control = ""
+        service_id = ""
+        for node in root.iter():
+            tag = node.tag.rsplit("}", 1)[-1]
+            if tag == "serviceId" and node.text:
+                service_id = node.text.strip()
+            if tag == "controlURL" and node.text and service_id == "urn:nds-com:serviceId:SkyPlay":
+                control = node.text.strip()
+                break
+        if control:
+            if not control.startswith("http"):
+                control = f"http://{host}:49153{control if control.startswith('/') else '/' + control}"
+            _sky_cache["control"] = control
+            _sky_cache["control_at"] = now
+            return control
+    return ""
+
+
+def _sky_soap(method):
+    control = _sky_control_url()
+    if not control:
+        return {}
+    payload = (
+        "<s:Envelope xmlns:s='http://schemas.xmlsoap.org/soap/envelope/' "
+        "s:encodingStyle='http://schemas.xmlsoap.org/soap/encoding/'>"
+        f"<s:Body><u:{method} xmlns:u=\"urn:schemas-nds-com:service:SkyPlay:2\">"
+        "<InstanceID>0</InstanceID></u:{method}></s:Body></s:Envelope>"
+    ).encode()
+    req = urllib.request.Request(control, data=payload, method="POST")
+    req.add_header("Content-Type", 'text/xml; charset="utf-8"')
+    req.add_header("SOAPACTION", f'"urn:schemas-nds-com:service:SkyPlay:2#{method}"')
+    req.add_header("User-Agent", SKY_SOAP_AGENT)
+    try:
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            raw = resp.read()
+    except Exception:
+        return {}
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return {}
+    names = ("CurrentURI", "MediaDuration", "CurrentTransportState", "RelTime", "TrackDuration")
+    return {name: _xml_text(root, name) for name in names}
+
+
+def _sky_json(path):
+    host = _secrets.get("sky_host") or ""
+    if not host:
+        return None
+    status, body = http_json("GET", f"http://{host}:9006/as/{path}", timeout=4)
+    return body if status == 200 else None
+
+
+def _epg_events(sid, day):
+    key = (str(sid), day)
+    cached = _sky_cache["epg"].get(key)
+    if cached and time.time() - cached[0] < 120:
+        return cached[1]
+    events = []
+    urls = (
+        f"http://atlantis.epgsky.com/as/schedule/{day}/{sid}",
+        f"https://awk.epgsky.com/hawk/linear/schedule/{day}/{sid}",
+    )
+    for url in urls:
+        headers = SKY_EPG_HEADERS if "atlantis" in url else None
+        status, body = http_json("GET", url, headers=headers, timeout=6)
+        if status != 200 or not isinstance(body, dict):
+            continue
+        schedule = body.get("schedule") or []
+        events = (schedule[0].get("events") if schedule else []) or []
+        if events:
+            break
+    _sky_cache["epg"][key] = (time.time(), events)
+    if len(_sky_cache["epg"]) > 30:
+        _sky_cache["epg"].pop(next(iter(_sky_cache["epg"])))
+    return events
+
+
+def _current_programme(sid):
+    now = time.time()
+    today = datetime.now(timezone.utc)
+    for offset in (0, -1):
+        day = (today + timedelta(days=offset)).strftime("%Y%m%d")
+        for event in _epg_events(sid, day):
+            try:
+                start = float(event.get("st") or 0)
+                duration = float(event.get("d") or 0)
+            except (TypeError, ValueError):
+                continue
+            if start > 10_000_000_000:
+                start /= 1000.0
+                if duration > 100_000:
+                    duration /= 1000.0
+            if start and duration > 0 and start <= now < start + duration:
+                return start, duration
+    return None
+
+
+def sky_timeline():
+    media = _sky_soap("GetMediaInfo")
+    transport = _sky_soap("GetTransportInfo")
+    raw_state = str(transport.get("CurrentTransportState") or "")
+    if raw_state in {"POWERED OFF", "STANDBY"}:
+        return None
+    state = "PLAYING" if raw_state == "PLAYING" else ("PAUSED" if raw_state == "PAUSED_PLAYBACK" else "")
+    uri = str(media.get("CurrentURI") or "")
+    lower = uri.lower()
+    if "pvr" in lower:
+        match = _PVR_ID.search(uri)
+        pvrid = match.group(1) if match else ""
+        details = _sky_json(f"pvr/details/{quote(pvrid, safe='')}") if pvrid else None
+        record = (details or {}).get("details") if isinstance(details, dict) else None
+        if not isinstance(record, dict):
+            record = details if isinstance(details, dict) else {}
+        try:
+            position = float(record.get("lp") or 0)
+            duration = float(record.get("schd") or 0)
+        except (TypeError, ValueError):
+            return None
+        if duration <= 0:
+            return None
+        return {
+            "position": min(max(position, 0.0), duration),
+            "duration": duration,
+            "seek": False,
+            "media_state": state or "PLAYING",
+        }
+    if "xsi" not in lower:
+        return None
+    match = _HEX_TAIL.search(uri)
+    if not match:
+        return None
+    try:
+        sid = str(int(match.group(1), 16))
+    except ValueError:
+        sid = match.group(1)
+    programme = _current_programme(sid)
+    if not programme:
+        return None
+    start, duration = programme
+    position = max(0.0, time.time() - start)
+    return {
+        "position": min(position, duration),
+        "duration": duration,
+        "seek": False,
+        "media_state": state or "PLAYING",
+    }
+
+
+def activity_timeline(activity):
+    alive, _version = remote_alive()
+    if alive:
+        timeline = player_timeline(remote_activity_player(activity))
+        if timeline:
+            return timeline
+    roles = {
+        "Sky Q": SKY_PLAYER,
+        "Netflix": SKY_PLAYER,
+        "Prime": SKY_PLAYER,
+        "BBC IPlayer": SKY_PLAYER,
+        "DAZN": SKY_PLAYER,
+        "Disney+": SKY_PLAYER,
+        "YouTube TV": SKY_PLAYER,
+        "Apple TV": APPLETV_PLAYER,
+        "Apple AirPlay": APPLETV_PLAYER,
+        "YouTube": APPLETV_PLAYER,
+        "BBC iPlayer": APPLETV_PLAYER,
+        "Blu Ray": BLURAY_PLAYER,
+        "HEOS": DENON_PLAYER,
+    }
+    entity = roles.get(activity) or ""
+    timeline = player_timeline(ha_record(entity) if entity else None)
+    if timeline:
+        return timeline
+    if activity in SKY_ACTIVITIES:
+        return sky_timeline()
+    return None
+
+
+def now_playing_payload(activity):
+    room_on = bool(activity and activity != "Power Off")
+    denon = ha_record(DENON_PLAYER) or {}
+    denon_attrs = denon.get("attributes") or {}
+    volume = volume_percent(denon_attrs.get("volume_level"))
+    muted = bool(denon_attrs.get("is_volume_muted"))
+    volume_label = ""
+    if volume is not None and muted:
+        volume_label = f"Volume {volume:g}%, muted"
+    elif muted:
+        volume_label = "Muted"
+    elif volume is not None:
+        volume_label = f"Volume {volume:g}%"
+    title = ""
+    detail = ""
+    kind = "off"
+    artwork = ""
+    cache = read_json(CACHE, {})
+    alive, _version = remote_alive()
+    if room_on and activity == "Sky Q":
+        sky = ha_record(SKY_PLAYER) or {}
+        sky_attrs = sky.get("attributes") or {}
+        channel = str(sky_attrs.get("media_channel") or sky_attrs.get("source") or "").strip()
+        programme = str(sky_attrs.get("media_series_title") or "").strip()
+        media_title = str(sky_attrs.get("media_title") or "").strip()
+        playing = str(sky.get("state") or "") in {"playing", "paused"} and bool(channel or programme or media_title)
+        if programme and programme != channel:
+            detail = programme
+        elif media_title and media_title != channel:
+            detail = media_title
+        if playing:
+            kind = "sky"
+            title = channel or detail or "Sky Q"
+        else:
+            kind = "activity"
+            title = "Sky Q"
+            detail = ""
+    elif room_on and activity in ("Apple TV", "Apple AirPlay"):
+        apple = ha_record(APPLETV_PLAYER) or {}
+        apple_attrs = apple.get("attributes") or {}
+        playing = str(apple.get("state") or "") in {"playing", "paused"}
+        title = str(apple_attrs.get("media_title") or apple_attrs.get("app_name") or "").strip()
+        detail = str(apple_attrs.get("media_artist") or apple_attrs.get("app_name") or "").strip()
+        kind = "activity"
+        if not (playing and title):
+            title = str(activity or "")
+            detail = ""
+    elif room_on and activity == "Blu Ray":
+        player = ha_record(BLURAY_PLAYER) or {}
+        attrs = player.get("attributes") or {}
+        media_title = str(attrs.get("media_title") or "").strip()
+        kind = "activity"
+        title = media_title or "Blu Ray"
+    elif room_on:
+        kind = "activity"
+        title = str(activity or "")
+    if room_on:
+        artwork = current_artwork(cache, alive)
+    payload = {
+        "room_on": room_on,
+        "kind": kind,
+        "title": title,
+        "detail": detail if detail != title else "",
+        "volume": volume,
+        "muted": muted,
+        "volume_label": volume_label,
+        "artwork": artwork,
+        "seek": False,
+        "position": None,
+        "duration": None,
+        "media_state": "",
+    }
+    timeline = activity_timeline(activity) if room_on else None
+    if timeline:
+        payload.update(timeline)
+    return payload
+
+
+def now_payload():
+    alive, _version = remote_alive()
+    cache = read_json(CACHE, {})
+    activity = shown_activity(cache, alive)
+    return {
+        "ok": True,
+        "remote_awake": alive,
+        "activity": activity,
+        "artwork": current_artwork(cache, alive),
+        "now_playing": now_playing_payload(activity),
+        "activities": [],
+        "lights": [],
+    }
+
+
 def status_payload():
     alive, version = remote_alive()
     if alive:
@@ -1175,6 +1632,7 @@ def status_payload():
         "firmware": (version or {}).get("os"),
         "activity": shown_activity(cache, alive),
         "artwork": current_artwork(cache, alive),
+        "now_playing": now_playing_payload(shown_activity(cache, alive)),
         "activities": activity_choices(cache),
         "pending": pending,
         "sub_dock": any_dock,
@@ -1224,6 +1682,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/status":
             self._send(200, status_payload())
+            return
+        if path == "/api/now":
+            self._send(200, now_payload())
             return
         if path == "/api/power":
             self._send(200, power_plan())
@@ -1399,6 +1860,8 @@ def main():
         log("dock credentials loaded" if dock_ready else "dock credentials unavailable")
     except Exception:
         log("remote credentials unavailable")
+        _load_sky_host()
+    log("sky box loaded" if _secrets.get("sky_host") else "sky box unavailable")
     log("home assistant token loaded" if _secrets["ha_token"] else "home assistant token unavailable")
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     advertise_mdns()

@@ -32,6 +32,7 @@ The add-on serves the same API the page and the app already use:
 
 - `GET /` — phone page
 - `GET /api/status`
+- `GET /api/now` — current activity and now-playing time
 - `GET /api/controls?entity_id=`
 - `GET /api/artwork?id=` — activity or button artwork, served by this add-on
 - `GET /api/power` — power plan only

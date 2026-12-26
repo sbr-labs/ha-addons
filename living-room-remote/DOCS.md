@@ -18,3 +18,5 @@ Universal Remote 3 finds this add-on on the home network. If discovery fails, op
 ## Fallback
 
 While the Remote 3 is awake, this add-on sends commands to the remote. While the remote is asleep or flat, the add-on keeps the last activity and saved buttons, and uses Home Assistant and the dock assigned on the Remote 3 for fallback commands.
+
+The phone info bar and Live Activity read programme or media time from this add-on. The add-on uses the Remote 3 activity player while the remote is awake. For Sky Q live TV it can also use the current programme start and length when the player has no duration. The Sky Q box address is read from the Home Assistant Sky Q setup already on the box.
