@@ -4,6 +4,19 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.7] - 2026-12-26
+
+### Added
+- The add-on now-playing update includes programme or media position and
+  duration. While Remote 3 is awake it reads the activity media player, the
+  same position and duration the remote screen uses. For Sky Q live TV that
+  time comes from the programme start and length, because the box playback
+  clock reports zero. Apple TV and other Home Assistant players keep their
+  own position and duration. The shown position advances while playback is
+  running.
+- `GET /api/now` returns the current activity and now-playing timeline for
+  the phone info bar and Live Activity.
+
 ## Living Room Remote [1.0.6] - 2026-12-23
 
 ### Added
