@@ -902,10 +902,189 @@ def fetch_activity_controls(entity_id):
     return {"ok": True, "buttons": buttons, "pages": pages, "volume": volume, "screen": screen}
 
 
+SKY_PAGE_COMMANDS = {
+    "back": "backup",
+    "return": "backup",
+    "home": "home",
+    "up": "up",
+    "down": "down",
+    "left": "left",
+    "right": "right",
+    "ok": "select",
+    "menu": "sky",
+    "info": "i",
+    "search": "search",
+    "play": "play",
+    "pause": "pause",
+    "play/pause": "play_pause",
+    "rewind": "rewind",
+    "fast forward": "fastforward",
+    "stop": "stop",
+    "record": "record",
+    "channel +": "channelup",
+    "channel -": "channeldown",
+    "channel −": "channeldown",
+}
+SKY_PAGE_KEYS = {
+    "up", "down", "left", "right", "select", "backup", "home", "sky", "i", "search",
+    "play", "pause", "play_pause", "rewind", "fastforward", "stop", "record",
+    "channelup", "channeldown", "red", "green", "yellow", "blue",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+}
+SKY_PAGE_ACTIVITIES = {
+    "Sky Q", "Netflix", "Prime", "BBC IPlayer", "DAZN", "Disney+", "YouTube TV",
+}
+APPLE_PAGE_COMMANDS = {
+    "back": "menu",
+    "home": "home",
+    "menu": "menu",
+    "up": "up",
+    "down": "down",
+    "left": "left",
+    "right": "right",
+    "ok": "select",
+    "play": "play",
+    "pause": "pause",
+    "play/pause": "play_pause",
+    "previous": "previous",
+    "next": "next",
+    "rewind": "skip_backward",
+    "fast forward": "skip_forward",
+}
+
+
+def activity_name_for_id(entity_id):
+    cache = read_json(CACHE, {})
+    for item in cache.get("activities") or []:
+        if item.get("entity_id") == entity_id or item.get("name") == entity_id:
+            return item.get("name") or ""
+    return ""
+
+
+def cached_control_label(entity_id, control_id):
+    cached = cached_activity_controls(entity_id) or {}
+    for item in cached.get("buttons") or []:
+        if item.get("id") == control_id:
+            return item.get("label") or ""
+    for page in cached.get("pages") or []:
+        for item in page.get("items") or []:
+            if item.get("id") == control_id:
+                return item.get("label") or ""
+    if control_id == "button:BACK":
+        return "Back"
+    if control_id == "sky:search":
+        return "Search"
+    return ""
+
+
+def cached_page_name(entity_id, control_id):
+    if not str(control_id).startswith("page:"):
+        return ""
+    cached = cached_activity_controls(entity_id) or {}
+    for page in cached.get("pages") or []:
+        for item in page.get("items") or []:
+            if item.get("id") == control_id:
+                return page.get("name") or ""
+    return ""
+
+
+def send_sky_page_command(command):
+    if command == "play_pause":
+        state = str((ha_state(SKY_PLAYER) or {}).get("state") or "")
+        command = "pause" if state == "playing" else "play"
+    if command not in SKY_PAGE_KEYS:
+        return {"ok": False, "error": "Sky command not allowed"}
+    if not SKY_PLAYER:
+        return {"ok": False, "error": "Sky Q is not configured for Home Assistant fallback."}
+    return {
+        "ok": ha_service("media_player", "play_media", SKY_PLAYER, {"media_content_type": "skyq", "media_content_id": command}),
+        "path": "sky",
+    }
+
+
+def send_asleep_control(entity_id, control_id):
+    if control_id == "sky:search":
+        return send_sky_page_command("search")
+    label = cached_control_label(entity_id, control_id)
+    if not label:
+        return {"ok": False, "error": "That control is not in the saved buttons."}
+    key = str(label).strip().replace("−", "-").lower()
+    if key in ("off", "power", "power off"):
+        return {"ok": False, "error": "This page does not turn devices off while the remote is asleep."}
+    name = activity_name_for_id(entity_id) or shown_activity(read_json(CACHE, {}), False) or ""
+    page = cached_page_name(entity_id, control_id)
+    if name in SKY_PAGE_ACTIVITIES or name == "Sky Q" or "sky" in name.lower():
+        command = SKY_PAGE_COMMANDS.get(key)
+        if command:
+            return send_sky_page_command(command)
+        if key.isdigit() and len(key) == 1:
+            return send_sky_page_command(key)
+        if key in ("red", "green", "yellow", "blue"):
+            return send_sky_page_command(key)
+        if "channel" in page.lower() and SKY_PLAYER and ha_service("media_player", "select_source", SKY_PLAYER, {"source": label}):
+            return {"ok": True, "path": "sky"}
+        return {"ok": False, "error": label + " needs the remote awake."}
+    if name in ("Apple TV", "Apple AirPlay", "YouTube", "BBC iPlayer") or name.endswith(" 2"):
+        command = APPLE_PAGE_COMMANDS.get(key)
+        if command and APPLETV_REMOTE:
+            return {"ok": ha_service("remote", "send_command", APPLETV_REMOTE, {"command": command}), "path": "appletv"}
+        return {"ok": False, "error": label + " needs the remote awake."}
+    return {"ok": False, "error": label + " needs the remote awake."}
+
+
+APPLE_KEYBOARD_ACTIVITIES = {
+    "Apple TV", "Apple AirPlay", "YouTube", "BBC iPlayer",
+}
+
+
+def apple_tv_config_entry():
+    status, body = http_json(
+        "GET",
+        f"{_secrets['ha_url']}/api/config/config_entries/entry",
+        headers=ha_headers(),
+        timeout=8,
+    )
+    if status != 200 or not isinstance(body, list):
+        return ""
+    entries = [item.get("entry_id") for item in body if isinstance(item, dict) and item.get("domain") == "apple_tv" and item.get("entry_id")]
+    if len(entries) == 1:
+        return entries[0]
+    return ""
+
+
+def send_apple_keyboard(text):
+    text = str(text or "")
+    if not text or len(text) > 180:
+        return {"ok": False, "error": "Type some text for the Apple TV keyboard."}
+    entry = apple_tv_config_entry()
+    if not entry:
+        return {"ok": False, "error": "Apple TV keyboard is not available from Home Assistant."}
+    status, _body = http_json(
+        "POST",
+        f"{_secrets['ha_url']}/api/services/apple_tv/set_keyboard_text",
+        {"config_entry_id": entry, "text": text},
+        headers=ha_headers(),
+        timeout=8,
+    )
+    if status in (200, 201):
+        return {"ok": True, "path": "appletv-keyboard"}
+    return {"ok": False, "error": "Apple TV did not take the text. Open the Apple TV keyboard first."}
+
+
+def send_keyboard(body):
+    entity_id = str(body.get("entity_id") or "")
+    name = activity_name_for_id(entity_id) or str(body.get("activity") or "")
+    if name in APPLE_KEYBOARD_ACTIVITIES or name.endswith(" 2"):
+        return send_apple_keyboard(body.get("text"))
+    return {"ok": False, "error": "This activity cannot take typed text."}
+
+
 def send_activity_control(entity_id, control_id):
+    if control_id == "sky:search":
+        return send_sky_page_command("search")
     alive, _version = remote_alive()
     if not alive:
-        return {"ok": False, "error": "Remote is asleep or off."}
+        return send_asleep_control(entity_id, control_id)
     command = None
     if control_id.startswith("button:"):
         button = control_id.split(":", 1)[1]
@@ -1281,6 +1460,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/control":
             self._send(200, send_activity_control(str(body.get("entity_id") or ""), str(body.get("control") or "")))
             return
+        if path == "/api/keyboard":
+            self._send(200, send_keyboard(body))
+            return
         if path == "/api/power":
             self._send(200, send_power_off())
             return
@@ -1329,7 +1511,7 @@ def fallback(body):
         return {"ok": ha_service("webostv", "button", LG_PLAYER, {"button": "INFO"})}
     if action == "sky":
         command = body.get("command")
-        allowed = {"up", "down", "left", "right", "select", "backup", "play", "pause", "channelup", "channeldown"}
+        allowed = {"up", "down", "left", "right", "select", "backup", "home", "search", "play", "pause", "channelup", "channeldown", "red", "green", "yellow", "blue", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
         if command not in allowed:
             return {"ok": False, "error": "Sky command not allowed"}
         return {"ok": ha_service("media_player", "play_media", SKY_PLAYER, {"media_content_type": "skyq", "media_content_id": command})}
