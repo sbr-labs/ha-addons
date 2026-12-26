@@ -385,6 +385,13 @@ def dock_alive(host):
 
 
 def ha_state(entity_id):
+    record = ha_record(entity_id)
+    if not record:
+        return None
+    return {"state": record.get("state"), "name": (record.get("attributes") or {}).get("friendly_name")}
+
+
+def ha_record(entity_id):
     if not entity_id:
         return None
     status, body = http_json(
@@ -395,7 +402,7 @@ def ha_state(entity_id):
     )
     if status != 200 or not isinstance(body, dict):
         return None
-    return {"state": body.get("state"), "name": (body.get("attributes") or {}).get("friendly_name")}
+    return body
 
 
 def ha_service(domain, service, entity_id, extra=None):
@@ -1015,6 +1022,19 @@ def cached_page_name(entity_id, control_id):
     return ""
 
 
+def sky_source_name(label):
+    sources = ((ha_record(SKY_PLAYER) or {}).get("attributes") or {}).get("source_list") or []
+    wanted = str(label or "").replace("’", "'").replace("‘", "'").strip().lower()
+    matches = []
+    for source in sources:
+        name = str(source or "").replace("’", "'").replace("‘", "'").strip()
+        if name.lower() == wanted:
+            matches.append(name)
+    if len(matches) == 1:
+        return matches[0]
+    return ""
+
+
 def send_sky_page_command(command):
     if command == "play_pause":
         state = str((ha_state(SKY_PLAYER) or {}).get("state") or "")
@@ -1062,7 +1082,8 @@ def send_asleep_control(entity_id, control_id):
             return send_sky_page_command(key)
         if key in ("red", "green", "yellow", "blue"):
             return send_sky_page_command(key)
-        if "channel" in page.lower() and SKY_PLAYER and ha_service("media_player", "select_source", SKY_PLAYER, {"source": label}):
+        source = sky_source_name(label) if "channel" in page.lower() else ""
+        if source and SKY_PLAYER and ha_service("media_player", "select_source", SKY_PLAYER, {"source": source}):
             return {"ok": True, "path": "sky"}
         return {"ok": False, "error": label + " needs the remote awake."}
     if name in ("Apple TV", "Apple AirPlay", "YouTube", "BBC iPlayer") or label_name.endswith(" 2"):
@@ -1083,6 +1104,11 @@ def send_asleep_control(entity_id, control_id):
         if not BLURAY_PLAYER:
             return {"ok": False, "error": "Blu Ray is not configured for Home Assistant fallback."}
         return {"ok": ha_service("media_player", "turn_on", BLURAY_PLAYER), "path": "bluray"}
+    if name == "Blu Ray" and key == "prev":
+        features = int(((ha_record(BLURAY_PLAYER) or {}).get("attributes") or {}).get("supported_features") or 0) if BLURAY_PLAYER else 0
+        if features & 16:
+            return {"ok": ha_service("media_player", "media_previous_track", BLURAY_PLAYER), "path": "bluray"}
+        return {"ok": False, "error": "Prev needs the remote awake."}
     if name == "Blu Ray" and key in BLURAY_PAGE_IR:
         return dock_ir(BLURAY_PAGE_IR[key])
     if name == "HEOS" and key in ("play", "pause", "play/pause", "stop"):
@@ -1403,25 +1429,42 @@ def cache_learned_ir():
 
 
 def player_timeline(record):
-    attrs = (record or {}).get("attributes") or {}
+    record = record or {}
+    attrs = record.get("attributes") if isinstance(record.get("attributes"), dict) else {}
+
+    def field(name):
+        if attrs.get(name) is not None:
+            return attrs.get(name)
+        return record.get(name)
+
     try:
-        duration = float(attrs.get("media_duration"))
-        position = float(attrs.get("media_position"))
+        duration = float(field("media_duration"))
+        position = float(field("media_position"))
     except (TypeError, ValueError):
         return None
     if duration <= 0 or position < 0:
         return None
-    features = attrs.get("supported_features") or 0
-    try:
-        seek = bool(int(features) & 2)
-    except (TypeError, ValueError):
-        seek = False
-    state = str((record or {}).get("state") or "").upper()
+    features = field("features")
+    seek = False
+    if isinstance(features, list):
+        seek = "seek" in [str(item) for item in features]
+    else:
+        try:
+            seek = bool(int(attrs.get("supported_features") or 0) & 2)
+        except (TypeError, ValueError):
+            seek = False
+    state = str(field("state") or "").upper()
+    if state == "PLAYING":
+        media_state = "PLAYING"
+    elif state == "PAUSED":
+        media_state = "PAUSED"
+    else:
+        media_state = state
     return {
         "position": position,
         "duration": duration,
         "seek": seek,
-        "media_state": "PLAYING" if state == "PLAYING" else ("PAUSED" if state == "PAUSED" else state),
+        "media_state": media_state,
     }
 
 
@@ -1489,6 +1532,14 @@ def ha_activity_player(activity_name, activity_label=""):
     return body
 
 
+def ha_remote3_player():
+    for item in ha_states() or []:
+        name = str((item.get("attributes") or {}).get("friendly_name") or "")
+        if str(item.get("entity_id") or "").startswith("media_player.") and name == "Remote 3 Media Player":
+            return item
+    return None
+
+
 def ha_states():
     status, body = http_json(
         "GET",
@@ -1515,6 +1566,13 @@ def now_playing_payload(activity, activity_id="", remote_awake=False):
         if timeline is None:
             player = ha_activity_player(activity, label)
             timeline = player_timeline(player)
+        if timeline is None:
+            remote_player = ha_remote3_player()
+            timeline = player_timeline(remote_player)
+            if timeline:
+                timeline["seek"] = False
+                if player is None:
+                    player = remote_player
         attrs = (player or {}).get("attributes") or {}
         channel = str(attrs.get("media_channel") or attrs.get("source") or "").strip()
         programme = str(attrs.get("media_series_title") or attrs.get("media_title") or attrs.get("app_name") or "").strip()
