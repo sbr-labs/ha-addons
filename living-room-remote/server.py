@@ -385,6 +385,13 @@ def dock_alive(host):
 
 
 def ha_state(entity_id):
+    record = ha_record(entity_id)
+    if not record:
+        return None
+    return {"state": record.get("state"), "name": (record.get("attributes") or {}).get("friendly_name")}
+
+
+def ha_record(entity_id):
     if not entity_id:
         return None
     status, body = http_json(
@@ -395,7 +402,7 @@ def ha_state(entity_id):
     )
     if status != 200 or not isinstance(body, dict):
         return None
-    return {"state": body.get("state"), "name": (body.get("attributes") or {}).get("friendly_name")}
+    return body
 
 
 def ha_service(domain, service, entity_id, extra=None):
@@ -902,10 +909,279 @@ def fetch_activity_controls(entity_id):
     return {"ok": True, "buttons": buttons, "pages": pages, "volume": volume, "screen": screen}
 
 
+SKY_PAGE_COMMANDS = {
+    "back": "backup",
+    "return": "backup",
+    "home": "home",
+    "up": "up",
+    "down": "down",
+    "left": "left",
+    "right": "right",
+    "ok": "select",
+    "menu": "sky",
+    "info": "i",
+    "search": "search",
+    "play": "play",
+    "pause": "pause",
+    "play/pause": "play_pause",
+    "rewind": "rewind",
+    "fast forward": "fastforward",
+    "stop": "stop",
+    "record": "record",
+    "channel +": "channelup",
+    "channel -": "channeldown",
+    "channel −": "channeldown",
+}
+SKY_PAGE_KEYS = {
+    "up", "down", "left", "right", "select", "backup", "home", "sky", "i", "search",
+    "play", "pause", "play_pause", "rewind", "fastforward", "stop", "record",
+    "channelup", "channeldown", "red", "green", "yellow", "blue",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+}
+SKY_PAGE_ACTIVITIES = {
+    "Sky Q", "Netflix", "Prime", "BBC IPlayer", "DAZN", "Disney+", "YouTube TV",
+}
+APPLE_PAGE_COMMANDS = {
+    "back": "menu",
+    "home": "home",
+    "menu": "menu",
+    "up": "up",
+    "down": "down",
+    "left": "left",
+    "right": "right",
+    "ok": "select",
+    "play": "play",
+    "pause": "pause",
+    "play/pause": "play_pause",
+    "previous": "previous",
+    "next": "next",
+    "rewind": "skip_backward",
+    "fast forward": "skip_forward",
+}
+
+
+def activity_name_for_id(entity_id):
+    cache = read_json(CACHE, {})
+    for item in cache.get("activities") or []:
+        if item.get("entity_id") == entity_id or item.get("name") == entity_id:
+            return item.get("name") or ""
+    return ""
+
+
+def activity_label_for_id(entity_id):
+    cache = read_json(CACHE, {})
+    seen = {}
+    for item in cache.get("activities") or []:
+        name = item.get("name") or ""
+        seen[name] = seen.get(name, 0) + 1
+        label = name if seen[name] == 1 else f"{name} {seen[name]}"
+        if item.get("entity_id") == entity_id or name == entity_id or label == entity_id:
+            return label
+    return ""
+
+
+def shown_activity_id(cache, alive):
+    if alive:
+        for item in cache.get("activities") or []:
+            if str(item.get("state") or "").upper() in ("ON", "RUNNING"):
+                return item.get("entity_id") or ""
+    name = shown_activity(cache, alive)
+    for item in cache.get("activities") or []:
+        if str(item.get("state") or "").upper() in ("ON", "RUNNING") and item.get("name") == name:
+            return item.get("entity_id") or ""
+    match = find_activity(cache, name) if name else None
+    return (match or {}).get("entity_id") or ""
+
+
+def cached_control_label(entity_id, control_id):
+    cached = cached_activity_controls(entity_id) or {}
+    for item in cached.get("buttons") or []:
+        if item.get("id") == control_id:
+            return item.get("label") or ""
+    for page in cached.get("pages") or []:
+        for item in page.get("items") or []:
+            if item.get("id") == control_id:
+                return item.get("label") or ""
+    if control_id == "button:BACK":
+        return "Back"
+    if control_id == "sky:search":
+        return "Search"
+    if control_id == "sky:backup":
+        return "Back"
+    return ""
+
+
+def cached_page_name(entity_id, control_id):
+    if not str(control_id).startswith("page:"):
+        return ""
+    cached = cached_activity_controls(entity_id) or {}
+    for page in cached.get("pages") or []:
+        for item in page.get("items") or []:
+            if item.get("id") == control_id:
+                return page.get("name") or ""
+    return ""
+
+
+def sky_source_name(label):
+    sources = ((ha_record(SKY_PLAYER) or {}).get("attributes") or {}).get("source_list") or []
+    wanted = str(label or "").replace("’", "'").replace("‘", "'").strip().lower()
+    matches = []
+    for source in sources:
+        name = str(source or "").replace("’", "'").replace("‘", "'").strip()
+        if name.lower() == wanted:
+            matches.append(name)
+    if len(matches) == 1:
+        return matches[0]
+    return ""
+
+
+def send_sky_page_command(command):
+    if command == "play_pause":
+        state = str((ha_state(SKY_PLAYER) or {}).get("state") or "")
+        command = "pause" if state == "playing" else "play"
+    if command not in SKY_PAGE_KEYS:
+        return {"ok": False, "error": "Sky command not allowed"}
+    if not SKY_PLAYER:
+        return {"ok": False, "error": "Sky Q is not configured for Home Assistant fallback."}
+    return {
+        "ok": ha_service("media_player", "play_media", SKY_PLAYER, {"media_content_type": "skyq", "media_content_id": command}),
+        "path": "sky",
+    }
+
+
+BLURAY_PAGE_IR = {
+    "up": "CURSOR_UP",
+    "down": "CURSOR_DOWN",
+    "left": "CURSOR_LEFT",
+    "right": "CURSOR_RIGHT",
+    "ok": "CURSOR_ENTER",
+    "info": "INFO",
+    "display": "DISPLAY",
+}
+
+
+def send_asleep_control(entity_id, control_id):
+    if control_id == "sky:search":
+        return send_sky_page_command("search")
+    if control_id == "sky:backup":
+        return send_sky_page_command("backup")
+    label = cached_control_label(entity_id, control_id)
+    if not label:
+        return {"ok": False, "error": "That control is not in the saved buttons."}
+    key = str(label).strip().replace("−", "-").lower()
+    if key in ("off", "power", "power off"):
+        return {"ok": False, "error": "This page does not turn devices off while the remote is asleep."}
+    name = activity_name_for_id(entity_id) or shown_activity(read_json(CACHE, {}), False) or ""
+    label_name = activity_label_for_id(entity_id) or name
+    page = cached_page_name(entity_id, control_id)
+    if page in ("Digits", "Sky Q Channels") or name in SKY_PAGE_ACTIVITIES or name == "Sky Q":
+        command = SKY_PAGE_COMMANDS.get(key)
+        if command:
+            return send_sky_page_command(command)
+        if key.isdigit() and len(key) == 1:
+            return send_sky_page_command(key)
+        if key in ("red", "green", "yellow", "blue"):
+            return send_sky_page_command(key)
+        source = sky_source_name(label) if "channel" in page.lower() else ""
+        if source and SKY_PLAYER and ha_service("media_player", "select_source", SKY_PLAYER, {"source": source}):
+            return {"ok": True, "path": "sky"}
+        return {"ok": False, "error": label + " needs the remote awake."}
+    if name in ("Apple TV", "Apple AirPlay", "YouTube", "BBC iPlayer") or label_name.endswith(" 2"):
+        command = APPLE_PAGE_COMMANDS.get(key)
+        if command and APPLETV_REMOTE:
+            return {"ok": ha_service("remote", "send_command", APPLETV_REMOTE, {"command": command}), "path": "appletv"}
+        return {"ok": False, "error": label + " needs the remote awake."}
+    if name == "PlayStation 5" and key == "on":
+        if not PS5_SWITCH:
+            return {"ok": False, "error": "PlayStation On is not configured for Home Assistant fallback."}
+        return {"ok": ha_service("switch", "turn_on", PS5_SWITCH), "path": "playstation"}
+    if name == "Blu Ray" and key in ("play", "pause", "stop"):
+        if not BLURAY_PLAYER:
+            return {"ok": False, "error": "Blu Ray is not configured for Home Assistant fallback."}
+        service = {"play": "media_play", "pause": "media_pause", "stop": "media_stop"}[key]
+        return {"ok": ha_service("media_player", service, BLURAY_PLAYER), "path": "bluray"}
+    if name == "Blu Ray" and key == "on":
+        if not BLURAY_PLAYER:
+            return {"ok": False, "error": "Blu Ray is not configured for Home Assistant fallback."}
+        return {"ok": ha_service("media_player", "turn_on", BLURAY_PLAYER), "path": "bluray"}
+    if name == "Blu Ray" and key == "prev":
+        features = int(((ha_record(BLURAY_PLAYER) or {}).get("attributes") or {}).get("supported_features") or 0) if BLURAY_PLAYER else 0
+        if features & 16:
+            return {"ok": ha_service("media_player", "media_previous_track", BLURAY_PLAYER), "path": "bluray"}
+        return {"ok": False, "error": "Prev needs the remote awake."}
+    if name == "Blu Ray" and key in BLURAY_PAGE_IR:
+        return dock_ir(BLURAY_PAGE_IR[key])
+    if name == "HEOS" and key in ("play", "pause", "play/pause", "stop"):
+        player = ""
+        for item in ha_states() or []:
+            entity = str(item.get("entity_id") or "")
+            friendly = str((item.get("attributes") or {}).get("friendly_name") or "")
+            if entity.startswith("media_player.") and "heos" in (entity + " " + friendly).lower():
+                player = entity
+                break
+        if not player:
+            return {"ok": False, "error": "No HEOS player was found in Home Assistant."}
+        service = {"play": "media_play", "pause": "media_pause", "play/pause": "media_play_pause", "stop": "media_stop"}[key]
+        return {"ok": ha_service("media_player", service, player), "path": "heos"}
+    return {"ok": False, "error": label + " needs the remote awake."}
+
+
+APPLE_KEYBOARD_ACTIVITIES = {
+    "Apple TV", "Apple AirPlay", "YouTube", "BBC iPlayer",
+}
+
+
+def apple_tv_config_entry():
+    status, body = http_json(
+        "GET",
+        f"{_secrets['ha_url']}/api/config/config_entries/entry",
+        headers=ha_headers(),
+        timeout=8,
+    )
+    if status != 200 or not isinstance(body, list):
+        return ""
+    entries = [item.get("entry_id") for item in body if isinstance(item, dict) and item.get("domain") == "apple_tv" and item.get("entry_id")]
+    if len(entries) == 1:
+        return entries[0]
+    return ""
+
+
+def send_apple_keyboard(text):
+    text = str(text or "")
+    if not text or len(text) > 180:
+        return {"ok": False, "error": "Type some text for the Apple TV keyboard."}
+    entry = apple_tv_config_entry()
+    if not entry:
+        return {"ok": False, "error": "Apple TV keyboard is not available from Home Assistant."}
+    status, _body = http_json(
+        "POST",
+        f"{_secrets['ha_url']}/api/services/apple_tv/set_keyboard_text",
+        {"config_entry_id": entry, "text": text},
+        headers=ha_headers(),
+        timeout=8,
+    )
+    if status in (200, 201):
+        return {"ok": True, "path": "appletv-keyboard"}
+    return {"ok": False, "error": "Apple TV did not take the text. Open the Apple TV keyboard first."}
+
+
+def send_keyboard(body):
+    entity_id = str(body.get("entity_id") or "")
+    name = activity_name_for_id(entity_id) or str(body.get("activity") or "")
+    label = activity_label_for_id(entity_id) or str(body.get("activity") or "") or name
+    if name in APPLE_KEYBOARD_ACTIVITIES or label in APPLE_KEYBOARD_ACTIVITIES or label.endswith(" 2") or name.endswith(" 2"):
+        return send_apple_keyboard(body.get("text"))
+    return {"ok": False, "error": "This activity cannot take typed text."}
+
+
 def send_activity_control(entity_id, control_id):
+    if control_id == "sky:search":
+        return send_sky_page_command("search")
+    if control_id == "sky:backup":
+        return send_sky_page_command("backup")
     alive, _version = remote_alive()
     if not alive:
-        return {"ok": False, "error": "Remote is asleep or off."}
+        return send_asleep_control(entity_id, control_id)
     command = None
     if control_id.startswith("button:"):
         button = control_id.split(":", 1)[1]
@@ -1152,6 +1428,187 @@ def cache_learned_ir():
     return bool(learned)
 
 
+def player_timeline(record):
+    record = record or {}
+    attrs = record.get("attributes") if isinstance(record.get("attributes"), dict) else {}
+
+    def field(name):
+        if attrs.get(name) is not None:
+            return attrs.get(name)
+        return record.get(name)
+
+    try:
+        duration = float(field("media_duration"))
+        position = float(field("media_position"))
+    except (TypeError, ValueError):
+        return None
+    if duration <= 0 or position < 0:
+        return None
+    features = field("features")
+    seek = False
+    if isinstance(features, list):
+        seek = "seek" in [str(item) for item in features]
+    else:
+        try:
+            seek = bool(int(attrs.get("supported_features") or 0) & 2)
+        except (TypeError, ValueError):
+            seek = False
+    state = str(field("state") or "").upper()
+    if state == "PLAYING":
+        media_state = "PLAYING"
+    elif state == "PAUSED":
+        media_state = "PAUSED"
+    else:
+        media_state = state
+    return {
+        "position": position,
+        "duration": duration,
+        "seek": seek,
+        "media_state": media_state,
+    }
+
+
+def remote_activity_player(entity_id):
+    if not entity_id or not REMOTE:
+        return None
+    status, mapping = http_json(
+        "GET",
+        f"http://{REMOTE}/api/activities/{quote(entity_id, safe='')}/buttons/PLAY",
+        headers=remote_headers(),
+        timeout=5,
+    )
+    player_id = ""
+    if status == 200 and isinstance(mapping, dict):
+        player_id = str(((mapping.get("short_press") or {}).get("entity_id")) or "")
+    if not player_id:
+        return None
+    status, body = http_json(
+        "GET",
+        f"http://{REMOTE}/api/entities/{quote(player_id, safe='')}",
+        headers=remote_headers(),
+        timeout=5,
+    )
+    if status != 200 or not isinstance(body, dict):
+        return None
+    return body
+
+
+def ha_activity_player(activity_name, activity_label=""):
+    label = activity_label or activity_name or ""
+    roles = {
+        "Sky Q": SKY_PLAYER,
+        "Netflix": SKY_PLAYER,
+        "Prime": SKY_PLAYER,
+        "BBC IPlayer": SKY_PLAYER,
+        "DAZN": SKY_PLAYER,
+        "Disney+": SKY_PLAYER,
+        "YouTube TV": SKY_PLAYER,
+        "Apple TV": APPLETV_PLAYER,
+        "Apple AirPlay": APPLETV_PLAYER,
+        "YouTube": APPLETV_PLAYER,
+        "BBC iPlayer": APPLETV_PLAYER,
+        "Blu Ray": BLURAY_PLAYER,
+    }
+    entity = roles.get(activity_name) or ""
+    if label.endswith(" 2") or activity_name in ("Apple TV", "Apple AirPlay", "YouTube", "BBC iPlayer"):
+        entity = APPLETV_PLAYER
+    if activity_name == "HEOS":
+        for item in ha_states() or []:
+            entity_id = str(item.get("entity_id") or "")
+            name = str((item.get("attributes") or {}).get("friendly_name") or "")
+            if entity_id.startswith("media_player.") and "heos" in (entity_id + " " + name).lower():
+                entity = entity_id
+                break
+    if not entity:
+        return None
+    status, body = http_json(
+        "GET",
+        f"{_secrets['ha_url']}/api/states/{entity}",
+        headers=ha_headers(),
+        timeout=5,
+    )
+    if status != 200 or not isinstance(body, dict):
+        return None
+    return body
+
+
+def ha_remote3_player():
+    for item in ha_states() or []:
+        name = str((item.get("attributes") or {}).get("friendly_name") or "")
+        if str(item.get("entity_id") or "").startswith("media_player.") and name == "Remote 3 Media Player":
+            return item
+    return None
+
+
+def ha_states():
+    status, body = http_json(
+        "GET",
+        f"{_secrets['ha_url']}/api/states",
+        headers=ha_headers(),
+        timeout=8,
+    )
+    if status != 200 or not isinstance(body, list):
+        return []
+    return body
+
+
+def now_playing_payload(activity, activity_id="", remote_awake=False):
+    room_on = bool(activity and activity != "Power Off")
+    title = str(activity or "")
+    detail = ""
+    timeline = None
+    label = activity_label_for_id(activity_id) or str(activity or "")
+    player = None
+    if room_on:
+        if remote_awake:
+            player = remote_activity_player(activity_id)
+            timeline = player_timeline(player)
+        if timeline is None:
+            player = ha_activity_player(activity, label)
+            timeline = player_timeline(player)
+        if timeline is None:
+            remote_player = ha_remote3_player()
+            timeline = player_timeline(remote_player)
+            if timeline:
+                timeline["seek"] = False
+                if player is None:
+                    player = remote_player
+        attrs = (player or {}).get("attributes") or {}
+        channel = str(attrs.get("media_channel") or attrs.get("source") or "").strip()
+        programme = str(attrs.get("media_series_title") or attrs.get("media_title") or attrs.get("app_name") or "").strip()
+        if channel:
+            title = channel
+        elif programme:
+            title = programme
+        if programme and programme != title:
+            detail = programme
+        elif channel and programme and programme != channel:
+            detail = programme
+    volume_label = ""
+    denon = ha_state(DENON_PLAYER) if DENON_PLAYER else None
+    if denon:
+        level = (denon.get("attributes") or {}).get("volume_level")
+        try:
+            volume_label = f"Volume {round(float(level) * 100)}%"
+        except (TypeError, ValueError):
+            volume_label = ""
+    payload = {
+        "room_on": room_on,
+        "kind": "activity" if room_on else "off",
+        "title": title if room_on else "",
+        "detail": detail if room_on else "",
+        "volume_label": volume_label if room_on else "",
+        "artwork": "",
+        "seek": False,
+        "position": None,
+        "duration": None,
+        "media_state": "",
+    }
+    if timeline:
+        payload.update(timeline)
+    return payload
+
+
 def status_payload():
     alive, version = remote_alive()
     if alive:
@@ -1174,6 +1631,8 @@ def status_payload():
         "remote_awake": alive,
         "firmware": (version or {}).get("os"),
         "activity": shown_activity(cache, alive),
+        "activity_id": shown_activity_id(cache, alive),
+        "now_playing": now_playing_payload(shown_activity(cache, alive), shown_activity_id(cache, alive), alive),
         "artwork": current_artwork(cache, alive),
         "activities": activity_choices(cache),
         "pending": pending,
@@ -1224,6 +1683,22 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/status":
             self._send(200, status_payload())
+            return
+        if path == "/api/now":
+            cache = read_json(CACHE, {})
+            alive, _version = remote_alive()
+            activity = shown_activity(cache, alive)
+            activity_id = shown_activity_id(cache, alive)
+            self._send(200, {
+                "ok": True,
+                "remote_awake": alive,
+                "activity": activity,
+                "activity_id": activity_id,
+                "artwork": current_artwork(cache, alive),
+                "now_playing": now_playing_payload(activity, activity_id, alive),
+                "activities": activity_choices(cache),
+                "lights": [],
+            })
             return
         if path == "/api/power":
             self._send(200, power_plan())
@@ -1281,6 +1756,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/control":
             self._send(200, send_activity_control(str(body.get("entity_id") or ""), str(body.get("control") or "")))
             return
+        if path == "/api/keyboard":
+            self._send(200, send_keyboard(body))
+            return
         if path == "/api/power":
             self._send(200, send_power_off())
             return
@@ -1329,7 +1807,7 @@ def fallback(body):
         return {"ok": ha_service("webostv", "button", LG_PLAYER, {"button": "INFO"})}
     if action == "sky":
         command = body.get("command")
-        allowed = {"up", "down", "left", "right", "select", "backup", "play", "pause", "channelup", "channeldown"}
+        allowed = {"up", "down", "left", "right", "select", "backup", "home", "search", "play", "pause", "channelup", "channeldown", "red", "green", "yellow", "blue", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
         if command not in allowed:
             return {"ok": False, "error": "Sky command not allowed"}
         return {"ok": ha_service("media_player", "play_media", SKY_PLAYER, {"media_content_type": "skyq", "media_content_id": command})}
