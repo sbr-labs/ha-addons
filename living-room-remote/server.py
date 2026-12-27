@@ -1983,12 +1983,10 @@ def asleep_device(name, choice=""):
         return "playstation"
     if name == "Blu Ray":
         return "bluray"
-    if name in ("Apple TV", "Apple AirPlay", "YouTube", "BBC iPlayer") or label.endswith(" 2"):
+    if name in ("Apple TV", "YouTube", "BBC iPlayer") or label.endswith(" 2"):
         return "appletv"
-    if name in ("Sky Q", "Netflix", "Prime", "BBC IPlayer", "DAZN", "Disney+", "YouTube TV"):
+    if name in ("Sky Q", "Apple AirPlay", "HEOS", "Netflix", "Prime", "BBC IPlayer", "DAZN", "Disney+", "YouTube TV"):
         return "sky"
-    if name == "HEOS":
-        return "heos"
     return ""
 
 
@@ -2074,6 +2072,7 @@ APPLE_COMMANDS = {
     "up", "down", "left", "right", "select", "menu", "home",
     "play", "pause", "play_pause", "next", "previous",
     "skip_forward", "skip_backward", "top_menu",
+    "channel_up", "channel_down",
 }
 PS5_LABELS = {
     "up": "UP",
@@ -2128,12 +2127,9 @@ BLURAY_IR = {
 def send_sky_command(command):
     if command not in SKY_COMMANDS:
         return {"ok": False, "error": "Sky command not allowed"}
-    if not SKY_PLAYER:
-        return {"ok": False, "error": "Sky Q is not configured for Home Assistant fallback."}
-    return {
-        "ok": ha_service("media_player", "play_media", SKY_PLAYER, {"media_content_type": "skyq", "media_content_id": command}),
-        "path": "sky",
-    }
+    if direct_control.sky_press(command):
+        return {"ok": True, "path": "sky-box"}
+    return {"ok": False, "error": "The Sky Q box did not take that command.", "path": "sky-box"}
 
 
 def send_apple_command(command):
@@ -2300,6 +2296,30 @@ def send_asleep_label(entity_id, name, label, control_id=""):
     direct = send_direct_label(base_name or name, label, control_id)
     if direct is not None:
         return direct
+    if key in ("audyssey on", "audyssey off", "audyssey"):
+        mode = "on" if key.endswith(" on") else "off" if key.endswith(" off") else "toggle"
+        if direct_control.denon_audyssey(mode):
+            return {"ok": True, "path": "denon"}
+        return {"ok": False, "error": "The receiver did not take that Audyssey command.", "path": "denon"}
+    if key in ("screen on", "screen off"):
+        if direct_control.lg_screen(key == "screen on"):
+            return {"ok": True, "path": "lg"}
+        return {"ok": False, "error": "The television did not take that screen command.", "path": "lg"}
+    if key == "back hold" and (base_name or name) in ("Sky Q", "Apple AirPlay", "HEOS"):
+        if direct_control.lg_button("BACK"):
+            return {"ok": True, "path": "lg"}
+        return {"ok": False, "error": "The television did not take Back.", "path": "lg"}
+    if (base_name or name) == "Apple AirPlay" and page == "Apple TV" and key in ("play/pause", "previous", "next"):
+        command = {"play/pause": "play_pause", "previous": "previous", "next": "next"}[key]
+        return send_apple_command(command)
+    if (base_name or name) == "Apple AirPlay" and key == "play/pause":
+        return send_apple_command("play_pause")
+    if (base_name or name) == "Apple AirPlay" and key == "play":
+        return send_sky_command("play")
+    if (base_name or name) == "Apple AirPlay" and key == "previous":
+        return send_sky_command("rewind")
+    if (base_name or name) == "Apple AirPlay" and key == "next":
+        return send_sky_command("fastforward")
     if key in ("off", "power", "power off"):
         return {"ok": False, "error": "This page does not turn devices off while the remote is asleep."}
     if device == "playstation":
@@ -2334,6 +2354,8 @@ def send_asleep_label(entity_id, name, label, control_id=""):
         command = APPLE_LABELS.get(key)
         if command:
             return send_apple_command(command)
+        if key in ("channel +", "channel -"):
+            return send_apple_command("channel_up" if key == "channel +" else "channel_down")
         if key.startswith("channel"):
             return {"ok": False, "error": "Channel buttons need the remote awake on Apple TV."}
         if key == "voice":
@@ -2343,30 +2365,19 @@ def send_asleep_label(entity_id, name, label, control_id=""):
         command = BLURAY_IR.get(key)
         if command:
             return dock_ir(command)
+        if key in ("channel +", "channel -"):
+            if direct_control.lg_channel(key == "channel +"):
+                return {"ok": True, "path": "lg"}
+            return {"ok": False, "error": "The television did not take that channel button.", "path": "lg"}
         if key.startswith("channel"):
             return {"ok": False, "error": "Channel buttons need the remote awake on Blu Ray."}
         return {"ok": False, "error": label + " needs the remote awake."}
-    if device == "heos":
-        player = heos_player()
-        service = {
-            "play/pause": "media_play_pause",
-            "play": "media_play",
-            "pause": "media_pause",
-            "stop": "media_stop",
-            "rewind": "media_previous_track",
-            "previous": "media_previous_track",
-            "fast forward": "media_next_track",
-            "next": "media_next_track",
-        }.get(key)
-        if service and player:
-            return {"ok": ha_service("media_player", service, player), "path": "heos"}
-        if service:
-            return {"ok": False, "error": "No HEOS player was found in Home Assistant."}
-        return {"ok": False, "error": label + " needs the remote awake on HEOS."}
-    if key == "info" and LG_PLAYER:
-        return {"ok": ha_service("webostv", "button", LG_PLAYER, {"button": "INFO"}), "path": "lg"}
-    if name == "Amazon Stick":
-        return {"ok": False, "error": "Amazon Stick has no Home Assistant fallback while the remote is asleep."}
+    if key == "info":
+        if direct_control.lg_button("INFO"):
+            return {"ok": True, "path": "lg"}
+        return {"ok": False, "error": "The television did not take Info.", "path": "lg"}
+    if name == "Amazon Stick" or base_name == "Amazon Stick":
+        return {"ok": False, "error": "Amazon Stick has no answering control port. Direction, play, rewind, and fast forward are Remote 3 Bluetooth. Back, Home, OK, channel, and Menu need the stick Android debug port, and that port is not answering."}
     return {"ok": False, "error": label + " needs the remote awake."}
 
 
@@ -2517,6 +2528,8 @@ def power_plan():
 
 def send_screen(turn_on):
     command = "TURN_SCREEN_ON" if turn_on else "TURN_SCREEN_OFF"
+    if direct_control.lg_screen(turn_on):
+        return {"ok": True, "path": "lg", "command": command}
     alive, _version = remote_alive()
     if alive and LG_UC_PLAYER:
         status, _body = http_json(

@@ -19,10 +19,40 @@ from pathlib import Path
 CONFIG = Path(os.environ.get("HA_CONFIG") or "/config")
 SKY_COMMANDS = {
     "power": 0,
+    "select": 1,
+    "backup": 2,
     "dismiss": 2,
+    "channelup": 6,
+    "channeldown": 7,
     "help": 9,
     "search": 10,
     "home": 11,
+    "i": 14,
+    "up": 16,
+    "down": 17,
+    "left": 18,
+    "right": 19,
+    "red": 32,
+    "green": 33,
+    "yellow": 34,
+    "blue": 35,
+    "0": 48,
+    "1": 49,
+    "2": 50,
+    "3": 51,
+    "4": 52,
+    "5": 53,
+    "6": 54,
+    "7": 55,
+    "8": 56,
+    "9": 57,
+    "play": 64,
+    "pause": 65,
+    "stop": 66,
+    "record": 67,
+    "fastforward": 69,
+    "rewind": 71,
+    "sky": 241,
 }
 DENON_INPUTS = {
     "sky": "SIMPLAY",
@@ -138,21 +168,21 @@ def sky_turn_on():
     return sky_press("home") and sky_press("dismiss")
 
 
-def denon_send(command):
+def denon_query(command):
     host = denon_host()
     command = str(command or "").strip().upper()
     if not host or not command:
-        return False
+        return ""
     try:
         sock = socket.create_connection((host, 23), timeout=2)
     except Exception:
-        return False
+        return ""
     sock.settimeout(1.5)
     try:
         sock.sendall((command + "\r").encode())
         buf = b""
         deadline = time.time() + 1.5
-        prefix = command[:2]
+        prefix = command.split(" ", 1)[0][:5]
         while time.time() < deadline:
             try:
                 chunk = sock.recv(128)
@@ -164,9 +194,31 @@ def denon_send(command):
             text = buf.decode("latin1", "replace")
             for line in text.replace("\n", "\r").split("\r"):
                 if line.strip().startswith(prefix):
-                    return True
+                    return line.strip()
     finally:
         sock.close()
+    return ""
+
+
+def denon_send(command):
+    command = str(command or "").strip().upper()
+    if not command:
+        return False
+    return bool(denon_query(command))
+
+
+def denon_audyssey(mode):
+    if mode == "on":
+        return denon_send("PSLFC ON")
+    if mode == "off":
+        return denon_send("PSLFC OFF")
+    if mode != "toggle":
+        return False
+    current = denon_query("PSLFC ?")
+    if current.endswith(" ON"):
+        return denon_send("PSLFC OFF")
+    if current.endswith(" OFF"):
+        return denon_send("PSLFC ON")
     return False
 
 
@@ -212,10 +264,10 @@ def _ws_recv(sock):
     return data.decode("utf-8", "replace")
 
 
-def lg_request(uri, payload=None):
+def _lg_open():
     host, secret = lg_config()
     if not host or not secret:
-        return False
+        return None
     key = base64.b64encode(os.urandom(16)).decode()
     request = (
         f"GET / HTTP/1.1\r\nHost: {host}:3000\r\nUpgrade: websocket\r\n"
@@ -224,7 +276,7 @@ def lg_request(uri, payload=None):
     try:
         sock = socket.create_connection((host, 3000), timeout=4)
     except Exception:
-        return False
+        return None
     sock.settimeout(4)
     try:
         sock.sendall(request)
@@ -232,22 +284,41 @@ def lg_request(uri, payload=None):
         while b"\r\n\r\n" not in buf:
             chunk = sock.recv(1024)
             if not chunk:
-                return False
+                sock.close()
+                return None
             buf += chunk
         _ws_frames(sock, json.dumps({"type": "register", "id": "reg", "payload": {"client-key": secret}}))
         registered = json.loads(_ws_recv(sock) or "{}")
         if registered.get("type") != "registered":
-            return False
+            sock.close()
+            return None
+        return sock
+    except Exception:
+        sock.close()
+        return None
+
+
+def lg_call(uri, payload=None):
+    sock = _lg_open()
+    if sock is None:
+        return None
+    try:
         message = {"type": "request", "id": "cmd", "uri": uri}
         if payload is not None:
             message["payload"] = payload
         _ws_frames(sock, json.dumps(message))
         reply = json.loads(_ws_recv(sock) or "{}")
-        return reply.get("type") == "response" and not (reply.get("payload") or {}).get("errorCode")
+        if reply.get("type") != "response" or (reply.get("payload") or {}).get("errorCode"):
+            return None
+        return reply.get("payload") or {}
     except Exception:
-        return False
+        return None
     finally:
         sock.close()
+
+
+def lg_request(uri, payload=None):
+    return lg_call(uri, payload) is not None
 
 
 def lg_power_on():
@@ -260,3 +331,56 @@ def lg_input(input_id):
 
 def lg_launch(app_id):
     return lg_request("ssap://system.launcher/launch", {"id": app_id})
+
+
+def lg_channel(up):
+    uri = "ssap://tv/channelUp" if up else "ssap://tv/channelDown"
+    return lg_request(uri)
+
+
+def lg_screen(turn_on):
+    uri = (
+        "ssap://com.webos.service.tvpower/power/turnOnScreen"
+        if turn_on
+        else "ssap://com.webos.service.tvpower/power/turnOffScreen"
+    )
+    return lg_request(uri, {"standbyMode": "active"})
+
+
+def lg_button(name):
+    name = str(name or "").strip().upper()
+    if not name:
+        return False
+    payload = lg_call("ssap://com.webos.service.networkinput/getPointerInputSocket")
+    path = str((payload or {}).get("socketPath") or "")
+    if not path:
+        return False
+    parsed = path.split("://", 1)[-1]
+    hostport, _, resource = parsed.partition("/")
+    host, _, port = hostport.partition(":")
+    if not host:
+        return False
+    try:
+        sock = socket.create_connection((host, int(port or "3000")), timeout=4)
+    except Exception:
+        return False
+    sock.settimeout(4)
+    try:
+        key = base64.b64encode(os.urandom(16)).decode()
+        request = (
+            f"GET /{resource} HTTP/1.1\r\nHost: {hostport}\r\nUpgrade: websocket\r\n"
+            f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        ).encode()
+        sock.sendall(request)
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = sock.recv(1024)
+            if not chunk:
+                return False
+            buf += chunk
+        _ws_frames(sock, f"type:button\nname:{name}\n\n")
+        return True
+    except Exception:
+        return False
+    finally:
+        sock.close()
