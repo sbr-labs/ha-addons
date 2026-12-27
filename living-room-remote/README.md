@@ -44,6 +44,7 @@ The add-on serves the same API the page and the app already use:
 - `GET /` — phone page
 - `GET /edit` — page editor
 - `GET /api/status`
+- `GET /api/now` — current activity, direct now-playing details, artwork, and timeline
 - `GET /api/setup` — saved layout and role list
 - `GET /api/entities` — Home Assistant items available to pick
 - `POST /api/setup` — save the chosen devices, buttons, and layout

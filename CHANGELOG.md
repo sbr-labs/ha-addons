@@ -4,6 +4,11 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.21] - 2026-12-27
+
+### Added
+- Direct now-playing, timeline, and artwork reads from living-room devices (`direct_now.py` and bundled Sky Q `sky_app_icons/`), including Sky Q live TV and recording programme info/images, Apple TV, PlayStation game cover art, HEOS, Blu-ray, TV, and immediate Denon receiver volume feedback, with Home Assistant fallback.
+
 ## Living Room Remote [1.0.20] - 2026-12-27
 
 ### Added
@@ -115,6 +120,23 @@ versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 - A second home server on port `8793` can stay as the backup.
 
 ## PS5 Control
+
+## [0.5.16] - 2026-12-27
+
+### Fixed
+- Cover downloads now read the full image instead of stopping after the first chunk, reject truncated or placeholder covers from the daemon cache, and append a short image fingerprint to the cover URL so Remote 3 reloads when artwork changes.
+
+## [0.5.15] - 2026-12-23
+
+### Fixed
+- PlayStation status checks no longer block the control service; slow discovery no longer stalls health checks or button presses.
+- A Remote Play connect that never finishes now times out instead of holding the session lock.
+- Added add-on health watchdog and automatic exit if the event loop stops so Supervisor can restart the service cleanly without disturbing an active PlayStation session.
+
+## [0.5.14] - 2026-12-23
+
+### Fixed
+- A Remote Play session that is connected but not ready for buttons is rebuilt before a press is accepted.
 
 ## [0.5.13] - 2026-12-21
 

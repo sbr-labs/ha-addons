@@ -27,3 +27,5 @@ Mapped media buttons such as Previous, Next, and Stop stay on the phone page. Wh
 ## Live Activity Push
 
 The add-on can register an iOS Live Activity push token via `POST /api/live-activity` and push now-playing updates while the app is closed when Apple push credentials are present in private add-on data (see `apns.example.json`).
+
+The phone info bar and Live Activity read programme or media time and artwork directly from the Sky Q box, Apple TV, PlayStation, HEOS, Blu-ray player, television, and receiver (falling back to Home Assistant when needed). Sky Q app artwork uses the bundled app logos, live TV and recordings use the programme image from the box, and receiver volume updates immediately after volume or mute commands.

@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
 import direct_control
+import direct_now
 import live_activity
 
 ROOT = Path(__file__).resolve().parent
@@ -959,12 +960,113 @@ def apple_tv_playing_payload(activity):
     }
 
 
+_DIRECT_ART = {}
+
+
+def cache_direct_artwork(direct):
+    artwork_id = "direct-" + str(direct.get("source") or "media")
+    payload = direct.get("artwork_bytes") or b""
+    content_type = str(direct.get("artwork_type") or "")
+    url = str(direct.get("artwork_url") or "")
+    cache_key = url or (hashlib.sha256(payload).hexdigest() if payload else "")
+    cached = _DIRECT_ART.get(cache_key) if cache_key else ""
+    if cached and artwork_ready(cached):
+        return cached
+    if not payload and url:
+        status, body, fetched_type = http_bytes(url, timeout=6)
+        if status == 200 and body:
+            payload = body
+            content_type = fetched_type or content_type
+    if not payload:
+        return ""
+    if not content_type.startswith("image/"):
+        if payload[:8] == bytes.fromhex("89504e470d0a1a0a"):
+            content_type = "image/png"
+        elif payload[:2] == bytes.fromhex("ffd8"):
+            content_type = "image/jpeg"
+        else:
+            return ""
+    finger = hashlib.sha256(payload).hexdigest()[:16]
+    artwork_id = f"{artwork_id}-{finger}"
+    if not artwork_ready(artwork_id):
+        save_artwork(artwork_id, payload, content_type)
+    ready = artwork_id if artwork_ready(artwork_id) else ""
+    if ready and cache_key:
+        _DIRECT_ART[cache_key] = ready
+    return ready
+
+
+def direct_choice_artwork(activity, choice=""):
+    if not activity or activity == "Power Off":
+        return ""
+    return cache_direct_artwork(direct_now.read_activity(activity, choice))
+
+
 def now_playing_payload(activity, activity_id=""):
     room_on = bool(activity and activity != "Power Off")
+    denon_direct = direct_now.denon_now() or {}
+    volume = denon_direct.get("volume")
+    muted = bool(denon_direct.get("muted"))
+    if volume is None:
+        denon = ha_record(DENON_PLAYER) or {}
+        denon_attrs = denon.get("attributes") or {}
+        volume = volume_percent(denon_attrs.get("volume_level"))
+        muted = bool(denon_attrs.get("is_volume_muted"))
+    volume_label = ""
+    if volume is not None and muted:
+        volume_label = f"Volume {volume:g}%, muted"
+    elif muted:
+        volume_label = "Muted"
+    elif volume is not None:
+        volume_label = f"Volume {volume:g}%"
+    if room_on:
+        try:
+            direct = direct_now.read_activity(activity) or {}
+        except Exception:
+            direct = {}
+        if direct.get("ok") or direct.get("title") or direct.get("artwork_url") or direct.get("artwork_bytes"):
+            title = str(direct.get("title") or "").strip() or str(activity or "")
+            detail = str(direct.get("detail") or "").strip()
+            media_state = str(direct.get("state") or "")
+            position = direct.get("position")
+            duration = direct.get("duration")
+            source = str(direct.get("source") or "")
+            if source == "sky" and direct.get("title"):
+                kind = "sky"
+            elif source == "ps5" and direct.get("title"):
+                kind = "game"
+            elif source == "heos" and direct.get("title"):
+                kind = "music"
+            else:
+                kind = "activity"
+            artwork = cache_direct_artwork(direct) or activity_icon_artwork(activity)
+            can_seek = False
+            if source != "sky":
+                player = activity_player(activity)
+                if player:
+                    seek_info = ha_seek_info(player)
+                    can_seek = bool(seek_info.get("seek"))
+                    if duration is None and seek_info.get("duration"):
+                        seek_info = live_seek_position(seek_info, activity_id or activity)
+                        position = seek_info.get("position")
+                        duration = seek_info.get("duration")
+                        media_state = media_state or seek_info.get("state") or ""
+            return {
+                "room_on": room_on,
+                "kind": kind,
+                "title": title,
+                "detail": detail if detail != title else "",
+                "volume": volume,
+                "muted": muted,
+                "volume_label": volume_label,
+                "artwork": artwork,
+                "seek": can_seek,
+                "position": position,
+                "duration": duration,
+                "media_state": media_state,
+            }
     denon = ha_record(DENON_PLAYER) or {}
     denon_attrs = denon.get("attributes") or {}
-    volume = volume_percent(denon_attrs.get("volume_level"))
-    muted = bool(denon_attrs.get("is_volume_muted"))
     volume_label = ""
     if volume is not None and muted:
         volume_label = f"Volume {volume:g}%, muted"
@@ -1497,18 +1599,44 @@ def command_turns_playstation_off(entity_id, cmd_id, params):
     return command in OFF_COMMANDS or param_command in OFF_COMMANDS or command.endswith(".off")
 
 
+def forget_denon_volume():
+    forget = getattr(direct_now, "forget_cache", None)
+    if forget:
+        forget("denon")
+
+
+def show_volume_after_command(button, before):
+    note = getattr(direct_now, "note_volume_command", None)
+    if note:
+        note(button, before)
+        return
+    forget_denon_volume()
+
+
+def current_denon_volume():
+    snapshot = getattr(direct_now, "denon_snapshot", None)
+    if snapshot:
+        return snapshot()
+    return direct_now.denon_now()
+
+
 def denon_volume(button):
+    if button not in ("VOLUME_UP", "VOLUME_DOWN", "MUTE"):
+        return {"ok": False, "error": "Unknown volume command"}
+    before = current_denon_volume()
+    ok = bool(direct_now.send_denon_button(button))
+    if ok:
+        show_volume_after_command(button, before)
+        return {"ok": True, "path": "denon"}
     if button == "VOLUME_UP":
         return {"ok": ha_service("media_player", "volume_up", DENON_PLAYER), "path": "denon"}
     if button == "VOLUME_DOWN":
         return {"ok": ha_service("media_player", "volume_down", DENON_PLAYER), "path": "denon"}
-    if button == "MUTE":
-        muted = False
-        status, raw = http_json("GET", f"{_secrets['ha_url']}/api/states/{DENON_PLAYER}", headers=ha_headers())
-        if status == 200 and isinstance(raw, dict):
-            muted = bool((raw.get("attributes") or {}).get("is_volume_muted"))
-        return {"ok": ha_service("media_player", "volume_mute", DENON_PLAYER, {"is_volume_muted": not muted}), "path": "denon"}
-    return {"ok": False, "error": "Unknown volume command"}
+    muted = False
+    status, raw = http_json("GET", f"{_secrets['ha_url']}/api/states/{DENON_PLAYER}", headers=ha_headers())
+    if status == 200 and isinstance(raw, dict):
+        muted = bool((raw.get("attributes") or {}).get("is_volume_muted"))
+    return {"ok": ha_service("media_player", "volume_mute", DENON_PLAYER, {"is_volume_muted": not muted}), "path": "denon"}
 
 
 def send_remote_button(button, press="short_press"):
@@ -2749,13 +2877,14 @@ def status_payload():
     learned_ready = bool((ir_cache.get("learned") or {}).get("DISPLAY"))
     if alive:
         prefetch_activity_controls(cache)
+    playing = now_playing_payload(shown_activity(cache, alive), shown_activity_id(cache, alive))
     return {
         "remote_awake": alive,
         "firmware": (version or {}).get("os"),
         "activity": activity_choice_label(cache, shown_activity_id(cache, alive), shown_activity(cache, alive) or ""),
         "activity_id": shown_activity_id(cache, alive),
-        "artwork": current_artwork(cache, alive),
-        "now_playing": now_playing_payload(shown_activity(cache, alive), shown_activity_id(cache, alive)),
+        "artwork": playing.get("artwork") or current_artwork(cache, alive),
+        "now_playing": playing,
         "activities": activity_choices(cache),
         "pending": pending,
         "sub_dock": any_dock,
@@ -2788,15 +2917,19 @@ def now_payload():
     alive, _version = remote_alive()
     activity = shown_activity(cache, alive)
     activity_id = shown_activity_id(cache, alive)
+    playing = now_playing_payload(activity, activity_id)
     return {
         "ok": True,
         "remote_awake": alive,
         "activity": activity_choice_label(cache, activity_id, activity or ""),
         "activity_id": activity_id,
-        "artwork": current_artwork(cache, alive),
-        "now_playing": now_playing_payload(activity, activity_id),
+        "artwork": playing.get("artwork") or current_artwork(cache, alive),
+        "now_playing": playing,
         "activities": [],
-        "lights": [],
+        "lights": [
+            {"id": entity, "label": label, "wide": entity in LIGHT_WIDE, "state": None}
+            for entity, label in LIGHTS
+        ],
     }
 
 
@@ -2948,26 +3081,26 @@ class Handler(BaseHTTPRequestHandler):
 def fallback(body):
     action = body.get("action")
     if action == "denon_vol_up":
-        return {"ok": ha_service("media_player", "volume_up", DENON_PLAYER)}
+        return denon_volume("VOLUME_UP")
     if action == "denon_vol_down":
-        return {"ok": ha_service("media_player", "volume_down", DENON_PLAYER)}
+        return denon_volume("VOLUME_DOWN")
     if action == "denon_mute":
-        muted = False
-        status, raw = http_json("GET", f"{_secrets['ha_url']}/api/states/{DENON_PLAYER}", headers=ha_headers())
-        if status == 200 and isinstance(raw, dict):
-            muted = bool((raw.get("attributes") or {}).get("is_volume_muted"))
-        return {"ok": ha_service("media_player", "volume_mute", DENON_PLAYER, {"is_volume_muted": not muted})}
+        return denon_volume("MUTE")
     if action == "lg_info":
         return {"ok": ha_service("webostv", "button", LG_PLAYER, {"button": "INFO"})}
     if action == "sky":
         command = body.get("command")
         if command not in SKY_COMMANDS:
             return {"ok": False, "error": "Sky command not allowed"}
+        if direct_now.send_sky_key(command):
+            return {"ok": True, "path": "sky"}
         return {"ok": ha_service("media_player", "play_media", SKY_PLAYER, {"media_content_type": "skyq", "media_content_id": command})}
     if action == "appletv":
         command = body.get("command")
         if command not in APPLE_COMMANDS:
             return {"ok": False, "error": "Apple TV command not allowed"}
+        if direct_now.send_apple_key(command):
+            return {"ok": True, "path": "appletv"}
         return {"ok": ha_service("remote", "send_command", APPLETV_REMOTE, {"command": command})}
     if action == "light":
         entity = body.get("entity")
