@@ -1618,7 +1618,10 @@ def now_payload():
         "artwork": playing.get("artwork") or "",
         "now_playing": playing,
         "activities": [],
-        "lights": [],
+        "lights": [
+            {"id": entity, "label": label, "state": None}
+            for entity, label in LIGHTS
+        ],
     }
 
 

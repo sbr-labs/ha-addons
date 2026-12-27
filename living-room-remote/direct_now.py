@@ -83,6 +83,7 @@ _APP_LOGO_RULES = (
 )
 
 _denon_pending = None
+_denon_last = None
 _denon_pending_until = 0.0
 _denon_confirming = False
 _denon_confirm_lock = threading.Lock()
@@ -537,7 +538,7 @@ def _confirm_denon_later():
         try:
             reading = _denon_load()
             with _lock:
-                _cache["denon"] = (time.time(), reading)
+                _cache["denon"] = (time.time(), _hold_denon(reading))
                 pending = _denon_pending
                 matched = bool(
                     pending
@@ -597,12 +598,26 @@ def note_volume_command(button, before=None):
     return dict(current)
 
 
+def _hold_denon(reading):
+    global _denon_last
+    reading = dict(reading or {})
+    if reading.get("volume") is not None:
+        _denon_last = dict(reading)
+        return reading
+    if _denon_last and _denon_last.get("volume") is not None:
+        held = dict(_denon_last)
+        if "muted" in reading:
+            held["muted"] = reading.get("muted")
+        return held
+    return reading
+
+
 def denon_now():
     pending = _pending_denon()
     if pending is not None:
         _confirm_denon_later()
         return pending
-    return _cached("denon", 2, _denon_load)
+    return _hold_denon(_cached("denon", 2, lambda: _hold_denon(_denon_load())))
 
 
 def _heos_command(command):
