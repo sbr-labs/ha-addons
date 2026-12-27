@@ -4,6 +4,14 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.9] - 2026-12-27
+
+### Fixed
+- PlayStation now-playing uses the running game image. A usable cover from the
+  PlayStation control service is shown directly. If that cover is missing or
+  unreadable, the add-on uses the PlayStation catalog banner for the current
+  title. The home-screen image is kept for when no game is running.
+
 ## Living Room Remote [1.0.7] - 2026-12-26
 
 ### Added
@@ -74,6 +82,13 @@ versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 - A second home server on port `8793` can stay as the backup.
 
 ## PS5 Control
+
+### Fixed
+- Cover downloads now read the full image. The previous read stopped after
+  the first chunk, so Remote 3 was given a truncated picture. A truncated
+  or placeholder cover is no longer kept in the daemon cache. The cover URL
+  includes a short fingerprint of the picture so Remote 3 reloads when the
+  served image changes.
 
 ## [0.5.13] - 2026-12-21
 

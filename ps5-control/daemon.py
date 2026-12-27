@@ -21,6 +21,7 @@ Buttons
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -286,14 +287,14 @@ class PS5Controller:
         if not title or not source or not cover_url_allowed(source):
             return False
         cached = self._cover_bytes.get(title)
-        if cached and cached[0] == source:
+        if cached and cached[0] == source and cover_bytes_usable(cached[1]):
             return True
         async with self._cover_lock:
             cached = self._cover_bytes.get(title)
-            if cached and cached[0] == source:
+            if cached and cached[0] == source and cover_bytes_usable(cached[1]):
                 return True
             fetched = await download_cover(source)
-            if not fetched:
+            if not fetched or not cover_bytes_usable(fetched[0]):
                 return False
             body, content_type = fetched
             # Keep only the current title so an old cover cannot be served
@@ -462,6 +463,17 @@ class PS5Controller:
             self._rapid_tasks.pop(name, None)
 
 
+def cover_bytes_usable(body: bytes) -> bool:
+    """Reject a truncated or placeholder cover so the next fetch can replace it."""
+    if not body:
+        return False
+    if body.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if body.startswith(b"\xff\xd8"):
+        return len(body) >= 4000 and body.endswith(b"\xff\xd9")
+    return False
+
+
 def cover_url_allowed(url: str) -> bool:
     """Allow cover downloads only from PlayStation image hosts."""
     try:
@@ -487,7 +499,10 @@ async def download_cover(url: str) -> Optional[tuple[bytes, str]]:
                 final = str(resp.url)
                 if not cover_url_allowed(final):
                     return None
-                body = await resp.content.read(COVER_MAX_BYTES + 1)
+                # content.read(n) can return only the first chunk. The cover
+                # host sends a large JPEG, and that short read was a truncated
+                # picture. resp.read() waits for the full body.
+                body = await resp.read()
                 if not body or len(body) > COVER_MAX_BYTES:
                     return None
                 content_type = (resp.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip()
@@ -617,6 +632,9 @@ def make_app(controller: PS5Controller) -> web.Application:
             # Title id is part of the URL so the Remote 3 reloads artwork
             # when the running game changes.
             image = local_cover_url(host_hdr, title)
+            cached = controller._cover_bytes.get(title)
+            if cached and cached[1]:
+                image += "&v=" + hashlib.sha256(cached[1]).hexdigest()[:12]
         elif controller.is_on:
             # No current cover: show the home image rather than leaving the
             # previous game's picture on the widget.
@@ -638,10 +656,12 @@ def make_app(controller: PS5Controller) -> web.Application:
     async def handle_cover(req: web.Request) -> web.Response:
         title = (req.query.get("title") or "").strip()
         cached = controller._cover_bytes.get(title) if title else None
+        if cached and not cover_bytes_usable(cached[1]):
+            cached = None
         if not cached:
             if title and title == (controller.app_id or "") and await controller.ensure_cover():
                 cached = controller._cover_bytes.get(title)
-        if not cached:
+        if not cached or not cover_bytes_usable(cached[1]):
             return web.Response(status=404, text="cover not available")
         _source, body, content_type = cached
         return web.Response(

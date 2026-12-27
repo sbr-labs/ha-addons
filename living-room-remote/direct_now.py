@@ -20,7 +20,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urljoin, urlparse
 
 if "/data/pydeps" not in sys.path and Path("/data/pydeps").is_dir():
     sys.path.insert(0, "/data/pydeps")
@@ -885,6 +885,66 @@ def bluray_now():
     return _cached("bluray", 2, load)
 
 
+def _playstation_image_ok(payload):
+    if not payload or len(payload) < 8000:
+        return False
+    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if payload.startswith(b"\xff\xd8"):
+        return payload.endswith(b"\xff\xd9")
+    return False
+
+
+def _playstation_fetch(url, timeout=6):
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            payload = resp.read()
+            content_type = str(resp.headers.get("Content-Type") or "")
+    except Exception:
+        return b"", ""
+    if not _playstation_image_ok(payload):
+        return b"", ""
+    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+        content_type = "image/png"
+    elif payload.startswith(b"\xff\xd8"):
+        content_type = "image/jpeg"
+    return payload, content_type
+
+
+def _playstation_catalog_banner(title_id):
+    title_id = str(title_id or "").strip()
+    if not re.fullmatch(r"[A-Z0-9_]{4,32}", title_id):
+        return b"", ""
+    url = (
+        "https://m.np.playstation.com/api/catalog/v2/titles/"
+        + quote(title_id, safe="")
+        + "/concepts?age=99&country=GB&language=en-GB"
+    )
+    try:
+        with urllib.request.urlopen(url, timeout=6) as resp:
+            payload = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception:
+        return b"", ""
+    item = payload[0] if isinstance(payload, list) and payload else payload
+    images = ((item or {}).get("media") or {}).get("images") or []
+    chosen = ""
+    for preferred in ("SIXTEEN_BY_NINE_BANNER", "GAMEHUB_COVER_ART", "MASTER"):
+        for image in images:
+            if image.get("type") == preferred and image.get("url"):
+                chosen = str(image.get("url") or "")
+                break
+        if chosen:
+            break
+    if not chosen:
+        return b"", ""
+    parsed = urlparse(chosen)
+    if parsed.scheme not in ("https", "http") or (parsed.hostname or "") != "image.api.playstation.com":
+        return b"", ""
+    if not parsed.query and parsed.hostname == "image.api.playstation.com":
+        chosen = chosen + "?w=1920"
+    return _playstation_fetch(chosen, timeout=8)
+
+
 def playstation_now():
     def load():
         try:
@@ -895,8 +955,26 @@ def playstation_now():
         app = str(body.get("app") or body.get("title") or "").strip()
         power = str(body.get("power") or body.get("status") or "").strip()
         image = str(body.get("image_url") or "")
-        artwork = "http://127.0.0.1:8456/home_image" if image else ""
-        return {"title": app, "detail": "", "state": power, "power": power, "artwork_url": artwork, "source": "playstation"}
+        artwork_bytes, artwork_type = b"", ""
+        artwork = ""
+        parsed = urlparse(image)
+        if app and parsed.path == "/cover":
+            query = ("?" + parsed.query) if parsed.query else ""
+            artwork_bytes, artwork_type = _playstation_fetch("http://127.0.0.1:8456/cover" + query, timeout=4)
+        if app and not artwork_bytes:
+            artwork_bytes, artwork_type = _playstation_catalog_banner(body.get("app_id") or body.get("title_id") or "")
+        if not artwork_bytes and image:
+            artwork = "http://127.0.0.1:8456/home_image"
+        return {
+            "title": app,
+            "detail": "",
+            "state": power,
+            "power": power,
+            "artwork_url": artwork,
+            "artwork_bytes": artwork_bytes,
+            "artwork_type": artwork_type,
+            "source": "playstation",
+        }
     return _cached("ps5", 2, load)
 
 
@@ -1043,6 +1121,8 @@ def read_activity(activity, choice=""):
             "position": None,
             "duration": None,
             "artwork_url": info.get("artwork_url") or "",
+            "artwork_bytes": info.get("artwork_bytes") or b"",
+            "artwork_type": info.get("artwork_type") or "",
             "source": "playstation",
         }
     if device == "heos":
