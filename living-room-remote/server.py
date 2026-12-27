@@ -19,6 +19,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
+import direct_control
+
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("DATA_DIR") or "/data")
 SEED = ROOT / "seed"
@@ -2050,7 +2052,6 @@ SKY_COMMANDS = {
     "search", "help",
 }
 PS5_CONTROL = "http://127.0.0.1:8456"
-LG_RECEIVER_SOURCE = "AVR"
 SKY_VOICE_ACTIVITIES = {"Sky Q", "Apple AirPlay", "HEOS"}
 APPLE_LABELS = {
     "back": "menu",
@@ -2168,14 +2169,6 @@ def heos_player():
     return ""
 
 
-def ha_turn_on(entity_id):
-    return bool(entity_id) and ha_service("media_player", "turn_on", entity_id)
-
-
-def ha_select_source(entity_id, source):
-    return bool(entity_id) and ha_service("media_player", "select_source", entity_id, {"source": source})
-
-
 def finish_steps(steps, path):
     for step in steps:
         if step == "wait":
@@ -2185,73 +2178,71 @@ def finish_steps(steps, path):
             time.sleep(3)
             continue
         if not step():
-            return {"ok": False, "error": "Home Assistant did not finish that input change.", "path": path}
+            return {"ok": False, "error": "The device did not finish that input change.", "path": path}
     return {"ok": True, "path": path}
 
 
 def send_sky_voice(press):
-    return send_sky_command("help" if press == "long_press" else "search")
+    command = "help" if press == "long_press" else "search"
+    if direct_control.sky_press(command):
+        return {"ok": True, "path": "sky-box"}
+    return {"ok": False, "error": "The Sky Q box did not take that Voice command.", "path": "sky-box"}
 
 
 def send_sky_fix():
-    if not SKY_PLAYER or not DENON_PLAYER or not LG_PLAYER:
-        return {"ok": False, "error": "Sky Q FIX needs the television, receiver, and Sky Q in Home Assistant."}
     return finish_steps([
-        lambda: ha_service("media_player", "turn_off", SKY_PLAYER),
+        direct_control.sky_turn_off,
         "wait",
-        lambda: ha_select_source(DENON_PLAYER, "Sky Q"),
+        lambda: direct_control.denon_input("sky"),
         "wait",
-        lambda: ha_select_source(LG_PLAYER, LG_RECEIVER_SOURCE),
+        lambda: direct_control.lg_input("HDMI_2"),
         "wait",
-        lambda: ha_turn_on(SKY_PLAYER),
+        direct_control.denon_hdmi_auto,
+        "wait",
+        direct_control.sky_turn_on,
     ], "sky-fix")
 
 
 def send_sky_input():
-    if not DENON_PLAYER or not LG_PLAYER:
-        return {"ok": False, "error": "Sky Input needs the television and receiver in Home Assistant."}
     return finish_steps([
-        lambda: ha_select_source(LG_PLAYER, LG_RECEIVER_SOURCE),
+        lambda: direct_control.lg_input("HDMI_2"),
         "wait",
-        lambda: ha_select_source(DENON_PLAYER, "Sky Q"),
+        lambda: direct_control.denon_input("sky"),
     ], "sky-input")
 
 
 def send_bbc_iplayer_fix():
-    if not DENON_PLAYER or not LG_PLAYER:
-        return {"ok": False, "error": "BBC iPlayer FIX needs the television and receiver in Home Assistant."}
     return finish_steps([
-        lambda: ha_turn_on(LG_PLAYER),
-        lambda: ha_turn_on(DENON_PLAYER),
-        lambda: ha_select_source(LG_PLAYER, "BBC iPlayer"),
-        lambda: ha_select_source(DENON_PLAYER, "TV Audio"),
+        direct_control.lg_power_on,
+        direct_control.denon_power_on,
+        lambda: direct_control.lg_launch("bbc.iplayer.3.0"),
+        lambda: direct_control.denon_input("tv"),
+        direct_control.denon_hdmi_auto,
     ], "bbc-fix")
 
 
 def send_playstation_fix():
-    if not DENON_PLAYER or not LG_PLAYER or not PS5_SWITCH:
-        return {"ok": False, "error": "PlayStation Fix needs the television, receiver, and PlayStation switch in Home Assistant."}
     return finish_steps([
-        lambda: ha_turn_on(LG_PLAYER),
+        direct_control.lg_power_on,
         "wait",
-        lambda: ha_turn_on(DENON_PLAYER),
+        direct_control.denon_power_on,
         "wait",
-        lambda: ha_select_source(LG_PLAYER, "Playstation 5"),
+        lambda: direct_control.lg_input("HDMI_3"),
         "wait",
-        lambda: ha_select_source(DENON_PLAYER, "PS5"),
+        lambda: direct_control.denon_input("playstation"),
         "wait",
-        lambda: ha_service("switch", "turn_on", PS5_SWITCH),
+        direct_control.denon_hdmi_auto,
+        "wait",
+        lambda: send_playstation_session("/wakeup").get("ok") is True,
     ], "playstation-fix")
 
 
 def send_recover_hdmi():
-    if not DENON_PLAYER or not LG_PLAYER:
-        return {"ok": False, "error": "Recover HDMI needs the television and receiver in Home Assistant."}
     return finish_steps([
-        lambda: ha_select_source(DENON_PLAYER, "TV Audio"),
+        lambda: direct_control.denon_input("tv"),
         "wait-hdmi",
-        lambda: ha_select_source(DENON_PLAYER, "PS5"),
-        lambda: ha_select_source(LG_PLAYER, "Playstation 5"),
+        lambda: direct_control.denon_input("playstation"),
+        lambda: direct_control.lg_input("HDMI_3"),
     ], "recover-hdmi")
 
 
