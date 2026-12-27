@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <title>Living room</title>
+  <title>Remote</title>
   <style>
     :root { color-scheme: dark; }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
@@ -14,6 +14,9 @@
     header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 10px; }
     h1 { font-size: 20px; margin: 0; font-weight: 650; }
     #status { font-size: 13px; color: #c7c7cc; text-align: right; line-height: 1.3; }
+    #editLink { display: inline-block; margin-top: 4px; color: #0a84ff; font-size: 15px; text-decoration: none; }
+    .headerMeta { text-align: right; }
+    .hiddenSection { display: none !important; }
     .ok { color: #7ddea2; }
     .bad { color: #ffb4a8; }
     label, .heading { display: block; font-size: 13px; color: #a1a1a6; margin: 14px 0 6px; }
@@ -50,62 +53,61 @@
     summary { font-size: 15px; color: #d0d0d0; }
     .grid { margin-top: 10px; }
     .blocked { color: #ffb4a8; font-size: 13px; }
+    #empty { margin-top: 18px; }
     #bottomSpace { height: 24px; }
   </style>
 </head>
 <body>
   <header>
-    <h1>Living room</h1>
-    <div id="status">Checking…</div>
+    <h1 id="title">Remote</h1>
+    <div class="headerMeta">
+      <div id="status">Checking…</div>
+      <a id="editLink" href="/edit">Edit</a>
+    </div>
   </header>
+  <p class="note" id="empty">This remote starts blank. Tap Edit to add a device, then arrange the layout and buttons.</p>
+  <main id="remote">
+  <section data-section="activity">
   <label for="activity">Activity</label>
   <div class="activityPick">
     <select id="activity"></select>
     <button id="startActivity">Start</button>
   </div>
-  <div class="pair" id="navRow"></div>
-  <div class="dpad" id="dpad"></div>
-  <div class="channels" id="channelRow"></div>
-  <div class="volume" id="volumeRocker">
+  </section>
+  <div class="pair" id="navRow" data-section="nav"></div>
+  <div class="dpad" id="dpad" data-section="dpad"></div>
+  <div class="channels" id="channelRow" data-section="channels"></div>
+  <div class="volume" id="volumeRocker" data-section="volume">
     <button data-hold="vol" data-btn="VOLUME_DOWN">Vol −</button>
     <button data-btn="MUTE">Mute</button>
     <button data-hold="vol" data-btn="VOLUME_UP">Vol +</button>
   </div>
-  <div id="activityExtras"></div>
-  <div id="activityPages"></div>
-  <div class="row">
+  <div id="activityExtras" data-section="extras"></div>
+  <div id="activityPages" data-section="pages"></div>
+  <div class="row" data-section="room">
     <button id="screen">Screen</button>
     <button id="power">Power</button>
     <button id="wake">Wake</button>
   </div>
-  <p class="note" id="action"></p>
-  <section>
+  <section data-section="devices">
+    <label>Devices</label>
+    <div class="grid" id="deviceButtons"></div>
+  </section>
+  <section data-section="buttons">
+    <label>Buttons</label>
+    <div class="grid" id="customButtons"></div>
+  </section>
+  <section data-section="lights">
     <label>Lights</label>
     <div class="grid" id="lights"></div>
   </section>
-  <details>
+  <details data-section="more">
     <summary>More controls</summary>
-    <div class="grid">
-      <button data-hold="fb" data-fb="denon_vol_down">Denon −</button>
-      <button data-hold="fb" data-fb="denon_vol_up">Denon +</button>
-      <button data-fb="denon_mute">Denon mute</button>
-      <button data-fb="lg_info">LG info</button>
-      <button data-hold="sky" data-sky="up">Sky up</button>
-      <button data-hold="sky" data-sky="down">Sky down</button>
-      <button data-sky="select">Sky OK</button>
-      <button data-hold="atv" data-atv="up">Apple TV up</button>
-      <button data-atv="select">Apple TV OK</button>
-      <button data-fb="ps5_on">PlayStation on</button>
-      <button data-ir="DISPLAY" data-path="handset">Handset display</button>
-      <button data-ir="INFO" data-path="handset">Handset info</button>
-      <button data-ir="DISPLAY" data-path="subdock-remote">Dock remote display</button>
-      <button data-ir="INFO" data-path="subdock-remote">Dock remote info</button>
-      <button data-ir="DISPLAY" data-path="dock">Dock direct display</button>
-      <button data-ir="INFO" data-path="dock">Dock direct info</button>
-    </div>
+    <div class="grid" id="moreButtons"></div>
     <p class="note" id="devices"></p>
-    <p class="blocked" id="irNote"></p>
   </details>
+  </main>
+  <p class="note" id="action"></p>
   <div id="bottomSpace"></div>
   <script>
     const statusEl = document.getElementById('status');
@@ -113,12 +115,14 @@
     const lightsEl = document.getElementById('lights');
     const actionEl = document.getElementById('action');
     const devicesEl = document.getElementById('devices');
-    const irNote = document.getElementById('irNote');
+    const titleEl = document.getElementById('title');
+    const emptyEl = document.getElementById('empty');
     let remoteAwake = false;
     let currentActivity = '';
     let sending = Promise.resolve();
     let chosenByUser = false;
     let loadedEntity = '';
+    let layoutKey = '';
     const dpadLabels = ['Up', 'Left', 'OK', 'Right', 'Down'];
 
     async function api(path, body) {
@@ -138,21 +142,6 @@
     async function sendButton(button) {
       const result = await api('/api/button', {button});
       show(result.ok ? ('Sent ' + button) : (result.error || 'Button failed'));
-    }
-
-    async function sendFallback(action) {
-      const result = await api('/api/fallback', {action});
-      show(result.ok ? 'Fallback command sent' : (result.error || 'Fallback failed'));
-    }
-
-    async function sendSky(command) {
-      const result = await api('/api/fallback', {action: 'sky', command});
-      show(result.ok ? 'Sky command sent' : (result.error || 'Sky failed'));
-    }
-
-    async function sendApple(command) {
-      const result = await api('/api/fallback', {action: 'appletv', command});
-      show(result.ok ? 'Apple TV command sent' : (result.error || 'Apple TV failed'));
     }
 
     function bindPress(btn, send, repeat) {
@@ -202,11 +191,52 @@
       return btn;
     }
 
+    function applyLayout(layout) {
+      const remote = document.getElementById('remote');
+      const sections = (layout && layout.sections) || [];
+      const key = JSON.stringify(layout || {});
+      if (key === layoutKey) return;
+      layoutKey = key;
+      const byId = {};
+      remote.querySelectorAll('[data-section]').forEach(node => { byId[node.dataset.section] = node; });
+      sections.forEach(item => {
+        const node = byId[item.id];
+        if (!node) return;
+        node.classList.toggle('hiddenSection', item.visible === false);
+        remote.appendChild(node);
+      });
+      renderLayoutButtons((layout && layout.buttons) || []);
+    }
+
+    function renderLayoutButtons(items) {
+      const custom = document.getElementById('customButtons');
+      const more = document.getElementById('moreButtons');
+      custom.innerHTML = '';
+      more.innerHTML = '';
+      items.forEach(item => {
+        if (item.visible === false) return;
+        const btn = document.createElement('button');
+        btn.textContent = item.label || item.id;
+        btn.onclick = async () => {
+          const result = await api('/api/fallback', {action: 'layout_button', id: item.id});
+          show(result.ok ? ('Sent ' + (item.label || item.id)) : (result.error || 'Button failed'));
+          refresh();
+        };
+        custom.appendChild(btn);
+        more.appendChild(btn.cloneNode(true));
+        more.lastChild.onclick = btn.onclick;
+      });
+    }
+
     function render(data) {
       remoteAwake = !!data.remote_awake;
+      const layout = data.layout || {};
+      titleEl.textContent = layout.title || data.title || 'Remote';
+      document.title = titleEl.textContent;
+      applyLayout(layout);
       currentActivity = data.activity || '';
       statusEl.innerHTML = (remoteAwake ? '<span class="ok">Remote awake</span>' : '<span class="bad">Remote off</span>') + '<br>' + (currentActivity && currentActivity !== 'Power Off' ? currentActivity + ' on' : 'No activity on');
-      const choices = [...(data.activities || [])].sort((a, b) => (a.name === 'Sky Q' ? 0 : 1) - (b.name === 'Sky Q' ? 0 : 1));
+      const choices = data.activities || [];
       const ids = choices.map(item => item.entity_id || item).join('|');
       if ([...activityEl.options].map(option => option.value).join('|') !== ids) {
         activityEl.innerHTML = '';
@@ -229,23 +259,33 @@
       document.querySelectorAll('#navRow button, #dpad button, #channelRow button, #activityExtras button, #activityPages button').forEach(btn => {
         btn.disabled = !remoteAwake;
       });
-      document.querySelectorAll('[data-path="handset"], [data-path="subdock-remote"]').forEach(btn => { btn.disabled = !remoteAwake; });
-      document.querySelectorAll('[data-path="dock"]').forEach(btn => { btn.disabled = !(data.sub_dock && data.learned_ir_cached); });
+      const deviceRoot = document.getElementById('deviceButtons');
+      deviceRoot.innerHTML = '';
+      (layout.devices || []).forEach(device => {
+        const btn = document.createElement('button');
+        btn.textContent = device.name || device.id;
+        btn.onclick = async () => {
+          const result = await api('/api/fallback', {action: 'device', id: device.id, command: 'toggle'});
+          show(result.ok ? ('Toggled ' + (device.name || device.id)) : (result.error || 'Device failed'));
+          refresh();
+        };
+        deviceRoot.appendChild(btn);
+      });
       lightsEl.innerHTML = '';
       (data.lights || []).forEach(light => {
         const btn = document.createElement('button');
         btn.textContent = light.state ? (light.label + ' ' + light.state) : light.label;
-        if (light.label === 'Christmas Tree' || light.label === 'Boost Radiator') btn.style.gridColumn = '1 / -1';
+        if (light.wide) btn.style.gridColumn = '1 / -1';
         btn.onclick = async () => { await api('/api/fallback', {action: 'light', entity: light.id}); refresh(); };
         lightsEl.appendChild(btn);
       });
-      const devices = data.devices || {};
-      devicesEl.textContent = ['LG', 'Denon', 'Sky Q', 'Apple TV'].map((label, index) => {
-        const item = [devices.lg, devices.denon, devices.sky, devices.appletv][index];
-        return label + ' ' + ((item && item.state) || 'unknown');
-      }).join('. ') + '.';
-      const blockers = data.blockers || {};
-      irNote.textContent = [blockers.handset, blockers.tv_dock, blockers.panasonic3, blockers.sub_dock].filter(Boolean).join(' ');
+      const hasSetup = (layout.devices || []).length || (data.lights || []).length || (layout.buttons || []).length || choices.length;
+      emptyEl.style.display = hasSetup ? 'none' : '';
+      document.querySelector('[data-section="devices"]').classList.toggle('hiddenSection', !(layout.devices || []).length || ((layout.sections || []).find(item => item.id === 'devices') || {}).visible === false);
+      document.querySelector('[data-section="buttons"]').classList.toggle('hiddenSection', !(layout.buttons || []).length || ((layout.sections || []).find(item => item.id === 'buttons') || {}).visible === false);
+      document.querySelector('[data-section="lights"]').classList.toggle('hiddenSection', !(data.lights || []).length || ((layout.sections || []).find(item => item.id === 'lights') || {}).visible === false);
+      document.querySelector('[data-section="more"]').classList.toggle('hiddenSection', !(layout.buttons || []).length || ((layout.sections || []).find(item => item.id === 'more') || {}).visible === false);
+      devicesEl.textContent = (layout.devices || []).map(device => device.name).filter(Boolean).join(', ');
       const dockStates = data.docks || [];
       const docks = dockStates.length ? dockStates.map((dock, index) => 'Dock ' + (index + 1) + ' ' + (dock.answered ? 'answered' : 'no answer')).join('. ') + '.' : 'No docks configured.';
       statusEl.title = docks + ' ' + (data.sync_note || '');
@@ -324,21 +364,6 @@
 
     document.querySelectorAll('button[data-btn]').forEach(btn => {
       bindPress(btn, () => sendButton(btn.dataset.btn), btn.dataset.hold === 'btn' || btn.dataset.hold === 'vol');
-    });
-    document.querySelectorAll('[data-fb]').forEach(btn => {
-      bindPress(btn, () => sendFallback(btn.dataset.fb), btn.dataset.hold === 'fb');
-    });
-    document.querySelectorAll('[data-sky]').forEach(btn => {
-      bindPress(btn, () => sendSky(btn.dataset.sky), btn.dataset.hold === 'sky');
-    });
-    document.querySelectorAll('[data-atv]').forEach(btn => {
-      bindPress(btn, () => sendApple(btn.dataset.atv), btn.dataset.hold === 'atv');
-    });
-    document.querySelectorAll('[data-ir]').forEach(btn => {
-      btn.onclick = async () => {
-        const result = await api('/api/ir', {command: btn.dataset.ir, path: btn.dataset.path});
-        show(result.note || result.error || (result.ok ? 'Blu Ray command sent' : 'IR failed'));
-      };
     });
     let screenOn = true;
     document.getElementById('screen').onclick = async () => {

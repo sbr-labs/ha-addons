@@ -55,7 +55,7 @@ configuration:
     description: Manufacturer codeset id used only to list generic command names.
   lights:
     name: Light buttons
-    description: Semicolon-separated entity|label pairs, in the order the page should show them.
+    description: Optional semicolon-separated entity|label pairs used only to seed a first layout. After the add-on starts, tap Edit on the phone page to add lights and other devices.
   log_level:
     name: Log level
     description: Server log verbosity. Set DEBUG only for troubleshooting. Secrets are never logged.

@@ -1,6 +1,6 @@
 # Living Room Remote add-on
 
-Primary home server for the Living Room phone page and the Universal Remote 3 app.
+Home server for the phone page and the Universal Remote 3 app. A new install starts blank.
 
 The page and the app talk to this add-on. They do not call the Remote 3. This add-on talks to the Remote 3 while it is awake. When the remote is asleep or flat, it still shows the last activity and the saved buttons, and it can send some fallback commands through Home Assistant or the dock assigned on the Remote 3.
 
@@ -24,6 +24,16 @@ Set the Remote 3 address and each dock address in the add-on Configuration tab. 
 
 On the home Wi-Fi, open `http://<home-assistant-lan-ip>:8793`.
 
+## Fresh setup
+
+1. Install the add-on. Device fields can stay blank.
+2. Set the Remote 3 address if this home has one.
+3. Start the add-on and open the phone page.
+4. Tap **Edit**. Add any Home Assistant device, then edit lights, buttons, activity buttons, and the page order.
+5. Tap **Save layout**. The phone page and the app use that saved layout.
+
+The Configuration tab cannot list live Home Assistant items. **Edit** is where a person adds devices and changes the layout. If Configuration already has entity ids, the first start copies those choices into the saved layout so an existing setup stays until someone saves a change.
+
 The Universal Remote 3 app finds this add-on on the home network. If discovery fails, tap the gear at the top right and enter the server address. If Home Assistant is unavailable, the app uses the backup server when that server is advertised.
 
 ## What it serves
@@ -31,7 +41,11 @@ The Universal Remote 3 app finds this add-on on the home network. If discovery f
 The add-on serves the same API the page and the app already use:
 
 - `GET /` — phone page
+- `GET /edit` — add devices and edit the layout and buttons
 - `GET /api/status`
+- `GET /api/setup` — saved layout
+- `GET /api/entities` — Home Assistant items available to pick
+- `POST /api/setup` — save devices, buttons, and layout
 - `GET /api/controls?entity_id=`
 - `GET /api/artwork?id=` — activity or button artwork, served by this add-on
 - `GET /api/power` — power plan only
@@ -41,9 +55,9 @@ While the remote is awake, commands go to the Remote 3. While it is asleep, acti
 
 ## Configuration
 
-Required:
+Optional:
 
-- Remote 3 LAN address
+- Remote 3 LAN address, if this home has a Remote 3
 
 Optional, used for fallback while the remote is asleep:
 

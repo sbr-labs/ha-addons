@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Edit remote</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: #0c0c0d; color: #f5f5f7; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+    body { padding: calc(12px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom)); }
+    header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+    h1 { font-size: 20px; margin: 0; font-weight: 650; }
+    a { color: #0a84ff; text-decoration: none; }
+    p, .note { font-size: 14px; color: #c7c7cc; line-height: 1.4; }
+    h2 { font-size: 16px; margin: 22px 0 8px; }
+    label { display: block; font-size: 13px; color: #a1a1a6; margin: 12px 0 6px; }
+    input, select { width: 100%; min-height: 46px; border: 0; border-radius: 14px; background: #1c1c1e; color: white; font-size: 16px; padding: 0 12px; }
+    button { min-height: 46px; border: 0; border-radius: 14px; background: #2c2c2e; color: white; font-size: 16px; padding: 0 12px; }
+    button.primary { background: #0a84ff; width: 100%; margin-top: 18px; }
+    .card { background: #161618; border-radius: 16px; padding: 12px; margin-bottom: 10px; }
+    .pair, .triple { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .triple { grid-template-columns: 1fr 1fr 1fr; }
+    .check { display: flex; align-items: center; gap: 8px; font-size: 15px; color: #f5f5f7; margin-top: 8px; }
+    .check input { width: 22px; min-height: 22px; }
+    #status { min-height: 1.2em; }
+    .ok { color: #7ddea2; }
+    .bad { color: #ffb4a8; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Edit remote</h1>
+    <a href="/">Done</a>
+  </header>
+  <p>Start from a blank remote. Add any Home Assistant device, then edit the layout, lights, and buttons. Save keeps that setup on this add-on. The phone page and the app read the same saved layout.</p>
+  <p class="note" id="status">Loading…</p>
+  <label for="title">Remote name</label>
+  <input id="title" maxlength="40" autocomplete="off">
+  <label for="search">Find a Home Assistant item</label>
+  <input id="search" type="search" placeholder="Name or entity" autocomplete="off">
+  <h2>Devices</h2>
+  <p class="note">Add a television, streamer, speaker, light, switch, or any other Home Assistant item. A use is optional and only helps fallback while the Remote 3 is asleep.</p>
+  <div id="devices"></div>
+  <button id="addDevice" type="button">Add device</button>
+  <h2>Lights</h2>
+  <div id="lights"></div>
+  <button id="addLight" type="button">Add light</button>
+  <h2>Buttons</h2>
+  <p class="note">Add a button for a saved device. These buttons appear on the phone page and in the app.</p>
+  <div id="buttons"></div>
+  <button id="addButton" type="button">Add button</button>
+  <h2>Activity buttons</h2>
+  <p class="note">After the Remote 3 has been read, choose an activity and show, hide, rename, or reorder its buttons.</p>
+  <label for="activityPick">Activity</label>
+  <select id="activityPick"></select>
+  <div id="activityButtons"></div>
+  <h2>Page sections</h2>
+  <p class="note">Hide a section or move it up and down.</p>
+  <div id="sections"></div>
+  <button class="primary" id="save" type="button">Save layout</button>
+  <script>
+    const statusEl = document.getElementById('status');
+    const searchEl = document.getElementById('search');
+    let setup = null;
+    let entities = [];
+    let activityControls = {buttons: [], pages: []};
+
+    function show(text, ok) {
+      statusEl.textContent = text;
+      statusEl.className = ok === true ? 'ok' : (ok === false ? 'bad' : 'note');
+    }
+
+    async function api(path, body) {
+      const res = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
+      return res.json();
+    }
+
+    function matches(entity, query) {
+      if (!query) return true;
+      const hay = (entity.name + ' ' + entity.id + ' ' + entity.domain).toLowerCase();
+      return hay.includes(query);
+    }
+
+    function fillSelect(select, current) {
+      const query = (searchEl.value || '').trim().toLowerCase();
+      const keep = [];
+      entities.forEach(entity => {
+        if (!matches(entity, query) && entity.id !== current) return;
+        keep.push(entity);
+      });
+      if (current && !keep.some(entity => entity.id === current)) {
+        keep.unshift({id: current, name: current, domain: current.split('.')[0] || ''});
+      }
+      select.innerHTML = '';
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = 'Choose an item';
+      select.appendChild(blank);
+      keep.forEach(entity => {
+        const option = document.createElement('option');
+        option.value = entity.id;
+        option.textContent = entity.name === entity.id ? entity.id : (entity.name + ' · ' + entity.id);
+        select.appendChild(option);
+      });
+      select.value = current || '';
+    }
+
+    function refreshSelects() {
+      document.querySelectorAll('select[data-entity]').forEach(select => fillSelect(select, select.value));
+    }
+
+    function moveItem(list, index, delta) {
+      const next = index + delta;
+      if (next < 0 || next >= list.length) return list;
+      const copy = list.slice();
+      const item = copy.splice(index, 1)[0];
+      copy.splice(next, 0, item);
+      return copy;
+    }
+
+    function newId(prefix) {
+      return prefix + '-' + Date.now().toString(16) + Math.random().toString(16).slice(2, 6);
+    }
+
+    function renderDevices() {
+      const root = document.getElementById('devices');
+      root.innerHTML = '';
+      (setup.layout.devices || []).forEach((device, index) => {
+        const box = document.createElement('div');
+        box.className = 'card';
+        const name = document.createElement('input');
+        name.value = device.name || '';
+        name.placeholder = 'Device name';
+        name.oninput = () => { setup.layout.devices[index].name = name.value; };
+        const select = document.createElement('select');
+        select.dataset.entity = 'device-' + index;
+        fillSelect(select, device.entity || '');
+        select.onchange = () => {
+          setup.layout.devices[index].entity = select.value;
+          entityBox.value = select.value;
+        };
+        const entityBox = document.createElement('input');
+        entityBox.value = device.entity || '';
+        entityBox.placeholder = 'Or type an entity id';
+        entityBox.autocomplete = 'off';
+        entityBox.oninput = () => { setup.layout.devices[index].entity = entityBox.value; };
+        const use = document.createElement('select');
+        (setup.uses || []).forEach(item => {
+          const option = document.createElement('option');
+          option.value = item.id;
+          option.textContent = item.label;
+          use.appendChild(option);
+        });
+        use.value = device.use || '';
+        use.onchange = () => { setup.layout.devices[index].use = use.value; };
+        const actions = document.createElement('div');
+        actions.className = 'triple';
+        [['Up', -1], ['Down', 1]].forEach(([label, delta]) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = label;
+          btn.onclick = () => { setup.layout.devices = moveItem(setup.layout.devices, index, delta); renderAll(); };
+          actions.appendChild(btn);
+        });
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = 'Remove';
+        remove.onclick = () => { setup.layout.devices.splice(index, 1); renderAll(); };
+        actions.appendChild(remove);
+        box.appendChild(name);
+        box.appendChild(select);
+        box.appendChild(entityBox);
+        box.appendChild(use);
+        box.appendChild(actions);
+        root.appendChild(box);
+      });
+    }
+
+    function renderLights() {
+      const root = document.getElementById('lights');
+      root.innerHTML = '';
+      (setup.layout.lights || []).forEach((light, index) => {
+        const box = document.createElement('div');
+        box.className = 'card';
+        const select = document.createElement('select');
+        select.dataset.entity = 'light-' + index;
+        fillSelect(select, light.id || '');
+        select.onchange = () => {
+          setup.layout.lights[index].id = select.value;
+          entityBox.value = select.value;
+        };
+        const entityBox = document.createElement('input');
+        entityBox.value = light.id || '';
+        entityBox.placeholder = 'Or type an entity id';
+        entityBox.autocomplete = 'off';
+        entityBox.oninput = () => { setup.layout.lights[index].id = entityBox.value; };
+        const label = document.createElement('input');
+        label.value = light.label || '';
+        label.placeholder = 'Button name';
+        label.oninput = () => { setup.layout.lights[index].label = label.value; };
+        const wide = document.createElement('label');
+        wide.className = 'check';
+        const wideBox = document.createElement('input');
+        wideBox.type = 'checkbox';
+        wideBox.checked = !!light.wide;
+        wideBox.onchange = () => { setup.layout.lights[index].wide = wideBox.checked; };
+        wide.appendChild(wideBox);
+        wide.appendChild(document.createTextNode('Full width'));
+        const actions = document.createElement('div');
+        actions.className = 'triple';
+        [['Up', -1], ['Down', 1]].forEach(([text, delta]) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = text;
+          btn.onclick = () => { setup.layout.lights = moveItem(setup.layout.lights, index, delta); renderLights(); };
+          actions.appendChild(btn);
+        });
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = 'Remove';
+        remove.onclick = () => { setup.layout.lights.splice(index, 1); renderLights(); };
+        actions.appendChild(remove);
+        box.appendChild(select);
+        box.appendChild(entityBox);
+        box.appendChild(label);
+        box.appendChild(wide);
+        box.appendChild(actions);
+        root.appendChild(box);
+      });
+    }
+
+    function renderButtons() {
+      const root = document.getElementById('buttons');
+      root.innerHTML = '';
+      (setup.layout.buttons || []).forEach((button, index) => {
+        const box = document.createElement('div');
+        box.className = 'card';
+        const label = document.createElement('input');
+        label.value = button.label || '';
+        label.placeholder = 'Button name';
+        label.oninput = () => { setup.layout.buttons[index].label = label.value; };
+        const device = document.createElement('select');
+        const blank = document.createElement('option');
+        blank.value = '';
+        blank.textContent = 'Choose a device';
+        device.appendChild(blank);
+        (setup.layout.devices || []).forEach(item => {
+          const option = document.createElement('option');
+          option.value = item.id;
+          option.textContent = item.name || 'Unnamed device';
+          device.appendChild(option);
+        });
+        device.value = button.device || '';
+        device.onchange = () => { setup.layout.buttons[index].device = device.value; };
+        const action = document.createElement('select');
+        (setup.actions || []).forEach(item => {
+          const option = document.createElement('option');
+          option.value = item.id;
+          option.textContent = item.label;
+          action.appendChild(option);
+        });
+        action.value = button.action || 'toggle';
+        action.onchange = () => { setup.layout.buttons[index].action = action.value; };
+        const command = document.createElement('input');
+        command.value = button.command || '';
+        command.placeholder = 'Command, if needed';
+        command.oninput = () => { setup.layout.buttons[index].command = command.value; };
+        const visible = document.createElement('label');
+        visible.className = 'check';
+        const boxCheck = document.createElement('input');
+        boxCheck.type = 'checkbox';
+        boxCheck.checked = button.visible !== false;
+        boxCheck.onchange = () => { setup.layout.buttons[index].visible = boxCheck.checked; };
+        visible.appendChild(boxCheck);
+        visible.appendChild(document.createTextNode('Show'));
+        const actions = document.createElement('div');
+        actions.className = 'triple';
+        [['Up', -1], ['Down', 1]].forEach(([text, delta]) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = text;
+          btn.onclick = () => { setup.layout.buttons = moveItem(setup.layout.buttons, index, delta); renderButtons(); };
+          actions.appendChild(btn);
+        });
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = 'Remove';
+        remove.onclick = () => { setup.layout.buttons.splice(index, 1); renderButtons(); };
+        actions.appendChild(remove);
+        box.appendChild(label);
+        box.appendChild(device);
+        box.appendChild(action);
+        box.appendChild(command);
+        box.appendChild(visible);
+        box.appendChild(actions);
+        root.appendChild(box);
+      });
+    }
+
+    function currentActivityId() {
+      return document.getElementById('activityPick').value;
+    }
+
+    function savedActivityButtons() {
+      const activityId = currentActivityId();
+      setup.layout.activity_buttons = setup.layout.activity_buttons || {};
+      if (!activityId) return [];
+      if (!setup.layout.activity_buttons[activityId]) {
+        const items = [];
+        (activityControls.buttons || []).forEach(item => items.push({id: item.id, label: item.label, visible: true}));
+        (activityControls.pages || []).forEach(page => {
+          (page.items || []).forEach(item => items.push({id: item.id, label: item.label, visible: true}));
+        });
+        setup.layout.activity_buttons[activityId] = items;
+      }
+      return setup.layout.activity_buttons[activityId];
+    }
+
+    function renderActivityButtons() {
+      const root = document.getElementById('activityButtons');
+      root.innerHTML = '';
+      const items = savedActivityButtons();
+      items.forEach((item, index) => {
+        const row = document.createElement('div');
+        row.className = 'card';
+        const label = document.createElement('input');
+        label.value = item.label || item.id;
+        label.oninput = () => { items[index].label = label.value; };
+        const visible = document.createElement('label');
+        visible.className = 'check';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = item.visible !== false;
+        box.onchange = () => { items[index].visible = box.checked; };
+        visible.appendChild(box);
+        visible.appendChild(document.createTextNode('Show'));
+        const actions = document.createElement('div');
+        actions.className = 'pair';
+        const up = document.createElement('button');
+        up.type = 'button';
+        up.textContent = 'Up';
+        up.onclick = () => {
+          setup.layout.activity_buttons[currentActivityId()] = moveItem(items, index, -1);
+          renderActivityButtons();
+        };
+        const down = document.createElement('button');
+        down.type = 'button';
+        down.textContent = 'Down';
+        down.onclick = () => {
+          setup.layout.activity_buttons[currentActivityId()] = moveItem(items, index, 1);
+          renderActivityButtons();
+        };
+        actions.appendChild(up);
+        actions.appendChild(down);
+        row.appendChild(label);
+        row.appendChild(visible);
+        row.appendChild(actions);
+        root.appendChild(row);
+      });
+    }
+
+    function renderSections() {
+      const root = document.getElementById('sections');
+      root.innerHTML = '';
+      (setup.layout.sections || []).forEach((item, index) => {
+        const row = document.createElement('div');
+        row.className = 'card';
+        const name = document.createElement('div');
+        name.textContent = item.label || item.id;
+        const visible = document.createElement('label');
+        visible.className = 'check';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = item.visible !== false;
+        box.onchange = () => { setup.layout.sections[index].visible = box.checked; };
+        visible.appendChild(box);
+        visible.appendChild(document.createTextNode('Show'));
+        const actions = document.createElement('div');
+        actions.className = 'pair';
+        const up = document.createElement('button');
+        up.type = 'button';
+        up.textContent = 'Up';
+        up.onclick = () => { setup.layout.sections = moveItem(setup.layout.sections, index, -1); renderSections(); };
+        const down = document.createElement('button');
+        down.type = 'button';
+        down.textContent = 'Down';
+        down.onclick = () => { setup.layout.sections = moveItem(setup.layout.sections, index, 1); renderSections(); };
+        actions.appendChild(up);
+        actions.appendChild(down);
+        row.appendChild(name);
+        row.appendChild(visible);
+        row.appendChild(actions);
+        root.appendChild(row);
+      });
+    }
+
+    function fillActivities() {
+      const select = document.getElementById('activityPick');
+      const current = select.value;
+      select.innerHTML = '';
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = setup.activities && setup.activities.length ? 'Choose an activity' : 'No activities read yet';
+      select.appendChild(blank);
+      (setup.activities || []).forEach(item => {
+        const option = document.createElement('option');
+        option.value = item.entity_id || item.name;
+        option.textContent = item.name || item.entity_id;
+        select.appendChild(option);
+      });
+      if (current) select.value = current;
+    }
+
+    function renderAll() {
+      document.getElementById('title').value = setup.layout.title || 'Remote';
+      renderDevices();
+      renderLights();
+      renderButtons();
+      fillActivities();
+      renderActivityButtons();
+      renderSections();
+    }
+
+    async function loadActivityControls() {
+      const activityId = currentActivityId();
+      activityControls = {buttons: [], pages: []};
+      if (!activityId) {
+        renderActivityButtons();
+        return;
+      }
+      const data = await api('/api/controls?entity_id=' + encodeURIComponent(activityId));
+      if (data && data.ok !== false) activityControls = data;
+      renderActivityButtons();
+    }
+
+    async function load() {
+      const [setupData, entityData] = await Promise.all([api('/api/setup'), api('/api/entities')]);
+      if (!setupData || setupData.ok === false) {
+        show((setupData && setupData.error) || 'The editor did not load.', false);
+        return;
+      }
+      setup = setupData;
+      setup.layout = setup.layout || {title: 'Remote', devices: [], lights: [], buttons: [], sections: [], activity_buttons: {}};
+      entities = (entityData && entityData.entities) || [];
+      renderAll();
+      show(entities.length ? ('Loaded ' + entities.length + ' Home Assistant items.') : 'Home Assistant items did not load. You can still edit names and layout.', true);
+    }
+
+    document.getElementById('addDevice').onclick = () => {
+      setup.layout.devices = setup.layout.devices || [];
+      setup.layout.devices.push({id: newId('dev'), name: '', entity: '', use: ''});
+      renderDevices();
+    };
+    document.getElementById('addLight').onclick = () => {
+      setup.layout.lights = setup.layout.lights || [];
+      setup.layout.lights.push({id: '', label: '', wide: false});
+      renderLights();
+    };
+    document.getElementById('addButton').onclick = () => {
+      setup.layout.buttons = setup.layout.buttons || [];
+      setup.layout.buttons.push({id: newId('btn'), label: '', device: '', action: 'toggle', command: '', visible: true});
+      renderButtons();
+    };
+    document.getElementById('activityPick').onchange = loadActivityControls;
+    document.getElementById('save').onclick = async () => {
+      setup.layout.title = document.getElementById('title').value;
+      const result = await api('/api/setup', {layout: setup.layout});
+      if (!result || result.ok === false) {
+        show((result && result.error) || 'Save failed.', false);
+        return;
+      }
+      setup.layout = result.layout || setup.layout;
+      renderAll();
+      show('Saved. The phone page and the app now use this layout.', true);
+    };
+    searchEl.oninput = refreshSelects;
+    load();
+  </script>
+</body>
+</html>

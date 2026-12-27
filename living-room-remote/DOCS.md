@@ -5,9 +5,12 @@ Primary home server for the Living Room phone page and the Universal Remote 3 ap
 ## Setup
 
 1. Install **Living Room Remote** from this repository.
-2. In the Configuration tab, set the Remote 3 LAN address and any fallback entity ids used in this home.
+2. In the Configuration tab, set the Remote 3 LAN address if this home has one. Device fields can stay blank.
 3. Start the add-on.
 4. Open `http://<home-assistant-lan-ip>:8793` on the home Wi-Fi.
+5. Tap **Edit** to add any device, then change the layout, lights, and buttons, and tap **Save layout**.
+
+The Configuration tab cannot list live Home Assistant entities. A new install starts blank. If Configuration already has entity ids, the first start copies those choices into the saved layout.
 
 The add-on reads Home Assistant and Unfolded Circle credentials from the Home Assistant config already on the box. Do not paste tokens or dock passwords into the add-on options. Do not expect the add-on image to contain home addresses.
 

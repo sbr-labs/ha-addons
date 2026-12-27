@@ -4,6 +4,15 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.7] - 2026-12-27
+
+### Added
+- A new install starts with a blank remote. The page no longer falls back to
+  one room's activity names or extra buttons.
+- Edit on the phone page can add any Home Assistant device, then change the
+  layout, lights, custom buttons, and activity buttons.
+- The saved layout is served to the phone page and the Universal Remote 3 app.
+
 ## Living Room Remote [1.0.6] - 2026-12-23
 
 ### Added
