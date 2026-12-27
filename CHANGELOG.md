@@ -4,6 +4,11 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.19] - 2026-12-27
+
+### Fixed
+- PlayStation PS hold now holds the PS button for 1 second before releasing (and still releases if interrupted) instead of acting like a short tap.
+
 ## Living Room Remote [1.0.17] - 2026-12-23
 
 ### Changed

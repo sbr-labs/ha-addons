@@ -2204,7 +2204,11 @@ def send_playstation_button(button, press="short_press"):
     )
     ok = status == 200 and isinstance(body, dict) and body.get("ok") is True
     if ok and action == "press":
-        http_json("POST", PS5_CONTROL + "/button", {"button": button, "action": "release"}, timeout=8)
+        try:
+            if button == "PS":
+                time.sleep(1.0)
+        finally:
+            http_json("POST", PS5_CONTROL + "/button", {"button": button, "action": "release"}, timeout=8)
     if ok:
         return {"ok": True, "path": "playstation"}
     return {"ok": False, "error": "PlayStation control did not take that button.", "path": "playstation"}
