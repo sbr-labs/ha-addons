@@ -4,6 +4,11 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.16] - 2026-12-23
+
+### Fixed
+- The media time slider follows playback while media is playing, and dragging it still seeks.
+
 ## Living Room Remote [1.0.15] - 2026-12-23
 
 ### Changed

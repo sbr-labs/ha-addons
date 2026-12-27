@@ -1051,6 +1051,7 @@ def now_playing_payload(activity, activity_id=""):
         if player:
             seek = ha_seek_info(player)
             seek.pop("player", None)
+            seek = live_seek_position(seek, activity_id or activity)
         else:
             match_id = activity_id
             if not match_id:
@@ -1171,7 +1172,43 @@ def seek_payload(activity_name, activity_id=""):
     info["seek"] = bool(info.get("seek"))
     info.pop("player", None)
     info.pop("remote_entity", None)
-    return info
+    return live_seek_position(info, activity_id or activity_name)
+
+
+_seek_clock = {}
+_seek_clock_lock = threading.Lock()
+
+
+def live_seek_position(info, key):
+    """Advance a stale playback position while the media is playing.
+
+    Players often report media_position only every few seconds. The slider needs
+    a time that keeps moving between those reports.
+    """
+    if not isinstance(info, dict) or info.get("position") is None:
+        return info
+    raw = _seconds(info.get("position"))
+    if raw is None:
+        return info
+    state = str(info.get("state") or "").upper()
+    playing = state in {"PLAYING", "PLAY"}
+    now = time.monotonic()
+    clock_key = str(key or "current")
+    with _seek_clock_lock:
+        previous = _seek_clock.get(clock_key)
+        if previous is None or previous.get("raw") != raw or previous.get("state") != state:
+            _seek_clock[clock_key] = {"raw": raw, "seen": now, "state": state}
+            live = raw
+        elif playing:
+            live = raw + max(0.0, now - float(previous.get("seen") or now))
+        else:
+            live = raw
+    duration = _seconds(info.get("duration"))
+    if duration is not None:
+        live = min(live, duration)
+    updated = dict(info)
+    updated["position"] = live
+    return updated
 
 
 def send_seek(position, activity_id="", activity_name=""):
