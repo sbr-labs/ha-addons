@@ -570,11 +570,7 @@ def denon_snapshot():
 
 
 def _volume_step(volume):
-    try:
-        level = float(volume)
-    except (TypeError, ValueError):
-        return 1
-    return 0.5 if abs(level * 2 - round(level * 2)) < 0.001 and not float(level).is_integer() else 1
+    return 0.5
 
 
 def note_volume_command(button, before=None):
