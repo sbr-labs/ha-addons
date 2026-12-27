@@ -18,6 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
+import layout as layoutlib
+
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("DATA_DIR") or "/data")
 SEED = ROOT / "seed"
@@ -25,6 +27,7 @@ CACHE = DATA / "cache.json"
 CONTROLS_CACHE = DATA / "controls-cache.json"
 IR_CACHE = DATA / "ir-cache.json"
 STATE = DATA / "pending.json"
+LAYOUT = DATA / "layout.json"
 ARTWORK = DATA / "artwork"
 ARTWORK_ID = __import__("re").compile(r"^[A-Za-z0-9._-]{1,180}$")
 HOST = "0.0.0.0"
@@ -107,6 +110,8 @@ def _parse_lights(raw):
 
 
 LIGHTS = _parse_lights(os.environ.get("LIGHTS") or "")
+LIGHT_WIDE = set()
+_layout = layoutlib.blank_layout()
 
 FALLBACK_START = {}
 
@@ -301,6 +306,7 @@ def seed_data_files():
         if isinstance(loaded, dict):
             FALLBACK_START.clear()
             FALLBACK_START.update(loaded)
+    load_layout()
 
 
 def log(message):
@@ -398,6 +404,18 @@ def ha_state(entity_id):
     return {"state": body.get("state"), "name": (body.get("attributes") or {}).get("friendly_name")}
 
 
+def ha_states():
+    if not _secrets.get("ha_url") or not _secrets.get("ha_token"):
+        return []
+    status, body = http_json(
+        "GET",
+        f"{_secrets['ha_url']}/api/states",
+        headers=ha_headers(),
+        timeout=8,
+    )
+    return body if status == 200 and isinstance(body, list) else []
+
+
 def ha_service(domain, service, entity_id, extra=None):
     if not entity_id:
         return False
@@ -455,7 +473,7 @@ def refresh_cache():
 def activity_choices(cache):
     items = []
     seen = {}
-    source = cache.get("activities") or [{"name": name, "entity_id": ""} for name in ACTIVITIES]
+    source = cache.get("activities") or []
     for item in source:
         name = item.get("name") or ""
         seen[name] = seen.get(name, 0) + 1
@@ -467,7 +485,6 @@ def activity_choices(cache):
             "icon": item.get("icon") or "",
             "artwork": activity_artwork(name, item.get("icon") or ""),
         })
-    items.sort(key=lambda item: 0 if item.get("name") == "Sky Q" else 1)
     return items
 
 
@@ -809,15 +826,15 @@ def activity_controls(entity_id):
     if not alive:
         cached = cached_activity_controls(entity_id)
         if cached:
-            return cached
+            return layoutlib.apply_activity_buttons(cached, _layout, entity_id)
         return {"ok": False, "error": "Activity controls did not load."}
     payload = fetch_activity_controls(entity_id)
     if payload.get("ok"):
         store_activity_controls(entity_id, payload)
-        return payload
+        return layoutlib.apply_activity_buttons(payload, _layout, entity_id)
     cached = cached_activity_controls(entity_id)
     if cached:
-        return cached
+        return layoutlib.apply_activity_buttons(cached, _layout, entity_id)
     return payload
 
 
@@ -1152,6 +1169,177 @@ def cache_learned_ir():
     return bool(learned)
 
 
+def _config_role_values():
+    return {
+        "living_room_select": os.environ.get("LIVING_ROOM_SELECT") or "",
+        "lg_player": os.environ.get("LG_PLAYER") or "",
+        "denon_player": os.environ.get("DENON_PLAYER") or "",
+        "sky_player": os.environ.get("SKY_PLAYER") or "",
+        "appletv_player": os.environ.get("APPLETV_PLAYER") or "",
+        "appletv_remote": os.environ.get("APPLETV_REMOTE") or "",
+        "ps5_switch": os.environ.get("PS5_SWITCH") or "",
+        "bluray_player": os.environ.get("BLURAY_PLAYER") or "",
+        "lg_screen_on": os.environ.get("LG_SCREEN_ON") or "",
+        "lg_screen_off": os.environ.get("LG_SCREEN_OFF") or "",
+        "lg_uc_player": os.environ.get("LG_UC_PLAYER") or "",
+        "ub820_remote": os.environ.get("UB820_REMOTE") or "",
+        "panasonic3_remote": os.environ.get("PANASONIC3_REMOTE") or "",
+    }
+
+
+def apply_layout(raw):
+    global LIGHTS, LIGHT_WIDE, PANASONIC3_CODESET, _layout
+    global LIVING_ROOM_SELECT, LG_PLAYER, DENON_PLAYER, SKY_PLAYER
+    global APPLETV_PLAYER, APPLETV_REMOTE, PS5_SWITCH, BLURAY_PLAYER
+    global LG_SCREEN_ON, LG_SCREEN_OFF, LG_UC_PLAYER, UB820_REMOTE, PANASONIC3_REMOTE
+    merged = layoutlib.merge_layout(raw)
+    for name in (
+        "LIVING_ROOM_SELECT", "LG_PLAYER", "DENON_PLAYER", "SKY_PLAYER",
+        "APPLETV_PLAYER", "APPLETV_REMOTE", "PS5_SWITCH", "BLURAY_PLAYER",
+        "LG_SCREEN_ON", "LG_SCREEN_OFF", "LG_UC_PLAYER", "UB820_REMOTE", "PANASONIC3_REMOTE",
+    ):
+        globals()[name] = ""
+    used_player = False
+    for device in merged.get("devices") or []:
+        use = device.get("use") or ""
+        entity = device.get("entity") or ""
+        target = layoutlib.USE_TO_GLOBAL.get(use)
+        if use == "player":
+            if not used_player:
+                SKY_PLAYER = entity
+                used_player = True
+            elif not APPLETV_PLAYER:
+                APPLETV_PLAYER = entity
+            elif not BLURAY_PLAYER:
+                BLURAY_PLAYER = entity
+            continue
+        if target:
+            globals()[target] = entity
+        if use == "remote" and not APPLETV_REMOTE:
+            APPLETV_REMOTE = entity
+    PANASONIC3_CODESET = merged.get("codeset") or ""
+    LIGHTS = [(item["id"], item["label"]) for item in merged.get("lights") or []]
+    LIGHT_WIDE = {item["id"] for item in merged.get("lights") or [] if item.get("wide")}
+    _layout = merged
+    return merged
+
+
+def load_layout():
+    if LAYOUT.is_file():
+        return apply_layout(read_json(LAYOUT, {}))
+    roles = _config_role_values()
+    lights = _parse_lights(os.environ.get("LIGHTS") or "")
+    codeset = os.environ.get("PANASONIC3_CODESET") or ""
+    seeded = any(roles.values()) or bool(lights) or bool(codeset)
+    layout = layoutlib.seed_layout(roles, lights, codeset) if seeded else layoutlib.blank_layout()
+    apply_layout(layout)
+    layoutlib.write_layout(LAYOUT, _layout)
+    return _layout
+
+
+def save_layout(raw):
+    layout = apply_layout(raw)
+    layoutlib.write_layout(LAYOUT, layout)
+    return layout
+
+
+def setup_payload():
+    layout = _layout or layoutlib.blank_layout()
+    cache = read_json(CACHE, {})
+    activities = []
+    for item in cache.get("activities") or []:
+        activities.append({
+            "name": item.get("name") or "",
+            "entity_id": item.get("entity_id") or "",
+        })
+    return {
+        "ok": True,
+        "layout": layout,
+        "uses": layoutlib.USE_SPECS,
+        "actions": layoutlib.BUTTON_ACTIONS,
+        "section_choices": layoutlib.SECTION_SPECS,
+        "activities": activities,
+    }
+
+
+def entity_catalog():
+    items = []
+    for record in ha_states():
+        entity_id = layoutlib.clean_entity(record.get("entity_id"))
+        if not entity_id:
+            continue
+        domain = entity_id.split(".", 1)[0]
+        name = layoutlib.clean_text((record.get("attributes") or {}).get("friendly_name")) or entity_id
+        items.append({"id": entity_id, "name": name, "domain": domain})
+    items.sort(key=lambda item: (item["domain"], item["name"].lower(), item["id"]))
+    return {"ok": True, "entities": items}
+
+
+def layout_entities():
+    allowed = {item["id"] for item in (_layout.get("lights") or [])}
+    for device in _layout.get("devices") or []:
+        if device.get("entity"):
+            allowed.add(device["entity"])
+    return allowed
+
+
+def device_by_id(device_id):
+    for device in _layout.get("devices") or []:
+        if device.get("id") == device_id:
+            return device
+    return None
+
+
+def send_layout_button(button_id):
+    button = next((item for item in _layout.get("buttons") or [] if item.get("id") == button_id), None)
+    if not button or button.get("visible") is False:
+        return {"ok": False, "error": "Unknown button"}
+    device = device_by_id(button.get("device") or "")
+    entity = (device or {}).get("entity") or ""
+    if not entity or entity not in layout_entities():
+        return {"ok": False, "error": "That button has no device."}
+    return send_entity_action(entity, button.get("action") or "", button.get("command") or "")
+
+
+def send_entity_action(entity, action, command=""):
+    if entity not in layout_entities():
+        return {"ok": False, "error": "Unknown device"}
+    domain = entity.split(".", 1)[0]
+    if action == "toggle":
+        if domain == "scene":
+            return {"ok": ha_service("scene", "turn_on", entity)}
+        state = ha_state(entity) or {}
+        service = "turn_off" if state.get("state") == "on" else "turn_on"
+        return {"ok": ha_service(domain, service, entity)}
+    if action == "turn_on":
+        return {"ok": ha_service(domain, "turn_on", entity)}
+    if action == "turn_off":
+        return {"ok": ha_service(domain, "turn_off", entity)}
+    if action == "volume_up":
+        return {"ok": ha_service("media_player", "volume_up", entity)}
+    if action == "volume_down":
+        return {"ok": ha_service("media_player", "volume_down", entity)}
+    if action == "mute":
+        muted = False
+        status, raw = http_json("GET", f"{_secrets['ha_url']}/api/states/{entity}", headers=ha_headers())
+        if status == 200 and isinstance(raw, dict):
+            muted = bool((raw.get("attributes") or {}).get("is_volume_muted"))
+        return {"ok": ha_service("media_player", "volume_mute", entity, {"is_volume_muted": not muted})}
+    if action == "press":
+        service = "press" if domain in ("button", "input_button") else "turn_on"
+        return {"ok": ha_service(domain, service, entity)}
+    if action == "command":
+        command = layoutlib.clean_text(command, 80)
+        if not command:
+            return {"ok": False, "error": "Command is missing"}
+        if domain == "remote":
+            return {"ok": ha_service("remote", "send_command", entity, {"command": command})}
+        if domain == "media_player":
+            return {"ok": ha_service("media_player", "play_media", entity, {"media_content_type": "command", "media_content_id": command})}
+        return {"ok": False, "error": "That device cannot take a command"}
+    return {"ok": False, "error": "Unknown action"}
+
+
 def status_payload():
     alive, version = remote_alive()
     if alive:
@@ -1164,7 +1352,12 @@ def status_payload():
     lights = []
     for entity, label in LIGHTS:
         state = ha_state(entity)
-        lights.append({"id": entity, "label": label, "state": None if not state or entity.startswith("scene.") else state.get("state")})
+        lights.append({
+            "id": entity,
+            "label": label,
+            "wide": entity in LIGHT_WIDE,
+            "state": None if not state or entity.startswith("scene.") else state.get("state"),
+        })
     dock_states = [dock_alive(host) for host in DOCKS]
     any_dock = any(dock_states)
     learned_ready = bool((ir_cache.get("learned") or {}).get("DISPLAY"))
@@ -1191,6 +1384,8 @@ def status_payload():
             "bluray": ha_state(BLURAY_PLAYER),
         },
         "lights": lights,
+        "layout": layoutlib.public_layout(_layout),
+        "title": (_layout or {}).get("title") or "Remote",
         "sync_note": "Firmware 2.9.13 cannot put the remote on an activity without running that activity again. This page will not do that.",
         "blockers": {
             "handset": "Learned Panasonic UB820 commands normally leave the Remote 3 handset blaster.",
@@ -1222,7 +1417,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
-        if path == "/api/status":
+        if path in ("/api/status", "/api/now"):
             self._send(200, status_payload())
             return
         if path == "/api/power":
@@ -1248,8 +1443,17 @@ class Handler(BaseHTTPRequestHandler):
                     entity_id = unquote(part.split("=", 1)[1])
             self._send(200, activity_controls(entity_id))
             return
+        if path == "/api/setup":
+            self._send(200, setup_payload())
+            return
+        if path == "/api/entities":
+            self._send(200, entity_catalog())
+            return
         if path in ("/", "/index.html"):
             self._send(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
+            return
+        if path in ("/edit", "/edit.html"):
+            self._send(200, (ROOT / "edit.html").read_bytes(), "text/html; charset=utf-8")
             return
         if path == "/favicon.ico":
             self._send(204, b"", "image/x-icon")
@@ -1259,6 +1463,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         body = self._body()
+        if path == "/api/setup":
+            if not isinstance(body, dict):
+                self._send(400, {"ok": False, "error": "Layout must be an object"})
+                return
+            incoming = body.get("layout") if isinstance(body.get("layout"), dict) else body
+            self._send(200, {"ok": True, "layout": save_layout(incoming)})
+            return
         if path == "/api/activity":
             name = body.get("name")
             entity_id = body.get("entity_id")
@@ -1351,6 +1562,13 @@ def fallback(body):
         return {"ok": ha_service(domain, service, entity)}
     if action == "ps5_on":
         return {"ok": ha_service("switch", "turn_on", PS5_SWITCH)}
+    if action == "layout_button":
+        return send_layout_button(str(body.get("id") or ""))
+    if action == "device":
+        device = device_by_id(str(body.get("id") or ""))
+        if not device:
+            return {"ok": False, "error": "Unknown device"}
+        return send_entity_action(device.get("entity") or "", str(body.get("command") or "toggle"), str(body.get("value") or ""))
     return {"ok": False, "error": "Unknown fallback action"}
 
 

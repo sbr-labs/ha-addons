@@ -4,7 +4,7 @@ Home Assistant add-ons for this house.
 
 ## Living Room Remote
 
-Primary home server for the Living Room phone page and the Universal Remote 3 app. Serves the same API the page and app already use, talks to the Remote 3 while it is awake, and uses Home Assistant and the dock assigned on the Remote 3 when the remote is asleep or flat. A second home server on port `8793` can stay as the backup.
+Home server for the phone page and the Universal Remote 3 app. A new install starts blank. Open Edit to add devices and change the layout and buttons. Serves the same API the page and app already use, talks to the Remote 3 while it is awake, and uses Home Assistant and a configured dock when the remote is asleep or flat.
 
 See [`living-room-remote/README.md`](living-room-remote/README.md).
 
