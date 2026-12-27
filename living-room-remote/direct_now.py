@@ -63,6 +63,31 @@ def forget_cache(key):
         _cache.pop(key, None)
 
 
+_APP_LOGO_RULES = (
+    ("iplayer", "iplayer"),
+    ("primevideo", "prime"),
+    ("prime", "prime"),
+    ("paramount", "paramount"),
+    ("discovery", "discovery"),
+    ("disney", "disney"),
+    ("netflix", "netflix"),
+    ("youtube", "youtube"),
+    ("spotify", "spotify"),
+    ("itvx", "itvx"),
+    ("itvplayer", "itvx"),
+    ("itv", "itvx"),
+    ("all4", "channel4"),
+    ("channel4", "channel4"),
+    ("my5", "my5"),
+    ("channel5", "my5"),
+)
+
+_denon_pending = None
+_denon_pending_until = 0.0
+_denon_confirming = False
+_denon_confirm_lock = threading.Lock()
+
+
 def _entries():
     path = Path("/config/.storage/core.config_entries")
     try:
@@ -203,15 +228,45 @@ def _sky_app_titles():
     return _cached("sky_apps", 300, load)
 
 
-def _sky_visible_app():
+def _norm_app(value):
+    return "".join(char for char in str(value or "").casefold() if char.isalnum())
+
+
+def _sky_logo_slug(value):
+    norm = _norm_app(value)
+    if not norm:
+        return ""
+    for needle, slug in _APP_LOGO_RULES:
+        if needle in norm:
+            return slug
+    return ""
+
+
+def _sky_logo_bytes(app_id, title=""):
+    slug = _sky_logo_slug(app_id) or _sky_logo_slug(title)
+    if not slug:
+        return b""
+    roots = (
+        Path(__file__).resolve().parent / "sky_app_icons",
+        Path("/data/sky_app_icons"),
+        Path("/app/sky_app_icons"),
+    )
+    for root in roots:
+        path = root / f"app_{slug}.png"
+        if path.is_file():
+            return path.read_bytes()
+    return b""
+
+
+def _sky_foreground():
     def load():
         host = _sky_host()
         if not host:
-            return ""
+            return {}
         try:
             import websockets
         except Exception:
-            return ""
+            return {}
 
         async def once():
             url = f"ws://{host}:9006/as/apps/status"
@@ -222,7 +277,7 @@ def _sky_visible_app():
         try:
             data = asyncio.run(once())
         except Exception:
-            return ""
+            return {}
         titles = _sky_app_titles()
         for item in (data.get("apps") or []):
             if not isinstance(item, dict):
@@ -231,9 +286,10 @@ def _sky_visible_app():
             status = str(item.get("status") or "").upper()
             if status != "VISIBLE" or not app_id or app_id in _SYSTEM_APPS:
                 continue
-            return titles.get(app_id) or str(item.get("title") or app_id)
-        return ""
-    return _cached("sky_visible", 2, load)
+            title = titles.get(app_id) or str(item.get("title") or app_id)
+            return {"id": app_id, "title": title}
+        return {}
+    return _cached("sky_visible", 2, load) or {}
 
 
 def _sky_services():
@@ -298,40 +354,6 @@ def _programme_image(uuid):
     return f"https://images.metadata.sky.com/pd-image/{quote(uuid, safe='')}/16-9"
 
 
-def _channel_image(sid):
-    sid = str(sid or "").strip()
-    if not sid:
-        return ""
-    return f"https://d2n0069hmnqmmx.cloudfront.net/epgdata/1.0/newchanlogos/600/600/skychb{quote(sid, safe='')}.png"
-
-
-def _sky_app_image(app_title):
-    if not app_title:
-        return ""
-    apps = _sky_json("apps") or {}
-    items = apps.get("apps") if isinstance(apps, dict) else []
-    if not isinstance(items, list):
-        return ""
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        if str(item.get("title") or "") != app_title and str(item.get("appId") or "") != app_title:
-            continue
-        icon = str(item.get("imgIcon") or "").strip()
-        if icon:
-            return icon
-        icons = item.get("icons") or []
-        if isinstance(icons, list):
-            for entry in icons:
-                if not isinstance(entry, dict):
-                    continue
-                tray = str(entry.get("APPTRAY") or "").strip()
-                if tray:
-                    return tray
-        return ""
-    return ""
-
-
 def _info_line(event):
     if not isinstance(event, dict):
         return ""
@@ -361,7 +383,9 @@ def sky_now():
         state = "playing" if raw_state == "PLAYING" else ("paused" if raw_state == "PAUSED_PLAYBACK" else raw_state.lower())
         uri = str(media.get("CurrentURI") or "")
         lower = uri.lower()
-        app = _sky_visible_app()
+        foreground = _sky_foreground()
+        app = str(foreground.get("title") or "")
+        app_id = str(foreground.get("id") or "")
         if "pvr" in lower:
             match = _PVR_ID.search(uri)
             pvrid = match.group(1) if match else ""
@@ -401,13 +425,13 @@ def sky_now():
             position = None
             duration = None
             detail = ""
-            artwork = _channel_image(sid)
+            artwork = ""
             if current:
                 start, duration, event = current
                 programme = str(event.get("t") or "").strip()
                 position = min(max(0.0, time.time() - start), duration)
                 detail = _info_line(event)
-                artwork = _programme_image(event.get("programmeuuid")) or artwork
+                artwork = _programme_image(event.get("programmeuuid"))
             return {
                 "title": channel or programme or "Sky Q",
                 "detail": detail if detail and detail != channel else programme,
@@ -418,13 +442,16 @@ def sky_now():
                 "source": "sky",
             }
         if app:
+            logo = _sky_logo_bytes(app_id, app)
             return {
                 "title": app,
                 "detail": "",
                 "state": state or "playing",
                 "position": None,
                 "duration": None,
-                "artwork_url": _sky_app_image(app),
+                "artwork_url": "",
+                "artwork_bytes": logo,
+                "artwork_type": "image/png" if logo else "",
                 "source": "sky",
             }
         return {
@@ -475,22 +502,111 @@ def _denon_lines(commands):
     return found
 
 
+def _denon_load():
+    lines = _denon_lines(((b"MV?\r", "MV"), (b"MU?\r", "MU"), (b"SI?\r", "SI"), (b"PW?\r", "PW")))
+    volume = None
+    raw = lines.get("MV") or ""
+    if raw.startswith("MV") and not raw.startswith("MVMAX"):
+        digits = raw[2:4]
+        if digits.isdigit():
+            volume = int(digits)
+            if len(raw) > 4 and raw[4].isdigit():
+                volume = volume + int(raw[4]) / 10
+    muted = (lines.get("MU") or "") == "MUON"
+    source = (lines.get("SI") or "")[2:]
+    power = lines.get("PW") or ""
+    return {"volume": volume, "muted": muted, "source": source, "power": power, "source_name": "denon"}
+
+
+def _pending_denon():
+    with _lock:
+        if _denon_pending and time.time() < _denon_pending_until:
+            return dict(_denon_pending)
+    return None
+
+
+def _confirm_denon_later():
+    global _denon_confirming
+    with _denon_confirm_lock:
+        if _denon_confirming:
+            return
+        _denon_confirming = True
+
+    def run():
+        global _denon_confirming, _denon_pending
+        try:
+            reading = _denon_load()
+            with _lock:
+                _cache["denon"] = (time.time(), reading)
+                pending = _denon_pending
+                matched = bool(
+                    pending
+                    and reading.get("volume") == pending.get("volume")
+                    and bool(reading.get("muted")) == bool(pending.get("muted"))
+                )
+                if matched or time.time() >= _denon_pending_until:
+                    _denon_pending = None
+        except Exception:
+            pass
+        finally:
+            with _denon_confirm_lock:
+                _denon_confirming = False
+        if _pending_denon() is not None:
+            time.sleep(0.25)
+            _confirm_denon_later()
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def denon_snapshot():
+    pending = _pending_denon()
+    if pending is not None:
+        return pending
+    with _lock:
+        hit = _cache.get("denon")
+        if hit:
+            return dict(hit[1])
+    return denon_now()
+
+
+def _volume_step(volume):
+    try:
+        level = float(volume)
+    except (TypeError, ValueError):
+        return 1
+    return 0.5 if abs(level * 2 - round(level * 2)) < 0.001 and not float(level).is_integer() else 1
+
+
+def note_volume_command(button, before=None):
+    global _denon_pending, _denon_pending_until
+    current = dict(before or denon_snapshot() or {})
+    volume = current.get("volume")
+    muted = bool(current.get("muted"))
+    step = _volume_step(volume) if volume is not None else 1
+    if button == "VOLUME_UP" and volume is not None:
+        volume = volume + step
+    elif button == "VOLUME_DOWN" and volume is not None:
+        volume = max(0, volume - step)
+    elif button == "MUTE":
+        muted = not muted
+    else:
+        return current
+    current["volume"] = volume
+    current["muted"] = muted
+    with _lock:
+        _denon_pending = current
+        _denon_pending_until = time.time() + 2.5
+        _cache.pop("denon", None)
+    _confirm_denon_later()
+    return dict(current)
+
+
 def denon_now():
-    def load():
-        lines = _denon_lines(((b"MV?\r", "MV"), (b"MU?\r", "MU"), (b"SI?\r", "SI"), (b"PW?\r", "PW")))
-        volume = None
-        raw = lines.get("MV") or ""
-        if raw.startswith("MV") and not raw.startswith("MVMAX"):
-            digits = raw[2:4]
-            if digits.isdigit():
-                volume = int(digits)
-                if len(raw) > 4 and raw[4].isdigit():
-                    volume = volume + int(raw[4]) / 10
-        muted = (lines.get("MU") or "") == "MUON"
-        source = (lines.get("SI") or "")[2:]
-        power = lines.get("PW") or ""
-        return {"volume": volume, "muted": muted, "source": source, "power": power, "source_name": "denon"}
-    return _cached("denon", 2, load)
+    pending = _pending_denon()
+    if pending is not None:
+        _confirm_denon_later()
+        return pending
+    return _cached("denon", 2, _denon_load)
 
 
 def _heos_command(command):
@@ -882,6 +998,8 @@ def read_activity(activity, choice=""):
             "position": info.get("position"),
             "duration": info.get("duration"),
             "artwork_url": info.get("artwork_url") or "",
+            "artwork_bytes": info.get("artwork_bytes") or b"",
+            "artwork_type": info.get("artwork_type") or "",
             "source": "sky",
         }
     if device == "appletv":

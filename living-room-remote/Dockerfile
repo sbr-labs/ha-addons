@@ -10,6 +10,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY server.py direct_now.py index.html run.sh ./
+COPY sky_app_icons ./sky_app_icons
 RUN chmod +x run.sh
 
 ENV PYTHONUNBUFFERED=1
