@@ -225,7 +225,7 @@
       }
       btn.dataset.slot = item.label;
       if (dpadLabels.includes(item.label)) btn.classList.add('round');
-      btn.disabled = !remoteAwake;
+      btn.disabled = false;
       bindControl(btn, item);
       return btn;
     }
@@ -318,14 +318,14 @@
       const current = choices.find(item => currentActivityId && (item.entity_id || item) === currentActivityId) || choices.find(item => (item.name || item) === currentActivity || (item.label || '') === currentActivity);
       if (!chosenByUser && current) activityEl.value = current.entity_id || current;
       if (activityEl.value && activityEl.value !== loadedEntity) loadControls(activityEl.value);
-      document.getElementById('startActivity').disabled = !remoteAwake || !activityEl.value;
+      document.getElementById('startActivity').disabled = !activityEl.value;
       document.getElementById('power').disabled = !remoteAwake;
       document.querySelectorAll('[data-btn]').forEach(btn => {
         const volume = btn.dataset.btn === 'VOLUME_UP' || btn.dataset.btn === 'VOLUME_DOWN' || btn.dataset.btn === 'MUTE';
         btn.disabled = !remoteAwake && !volume;
       });
       document.querySelectorAll('#navRow button, #dpad button, #channelRow button, #activityExtras button, #activityPages button').forEach(btn => {
-        btn.disabled = !remoteAwake;
+        btn.disabled = false;
       });
       applyMoreDisabled();
       lightsEl.innerHTML = '';
@@ -434,7 +434,7 @@
       slider.max = String(Math.floor(data.duration));
       slider.step = '1';
       slider.value = String(Math.floor(data.position || 0));
-      slider.disabled = !remoteAwake;
+      slider.disabled = false;
       const times = document.createElement('div');
       times.className = 'seekTimes';
       const now = document.createElement('span');
