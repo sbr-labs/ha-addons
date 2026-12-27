@@ -52,7 +52,7 @@ The add-on serves the same API the page and the app already use:
 - `GET /api/power` — power plan only
 - `POST /api/activity`, `/api/button`, `/api/control`, `/api/seek`, `/api/fallback`, `/api/screen`, `/api/power`, `/api/ir`, `/api/wake`
 
-While the remote is awake, commands go to the Remote 3. While it is asleep, the page and the app still send activity buttons. PlayStation buttons go to PlayStation control, Sky Q and the first copies of the TV apps go to Sky Q, Apple TV and the second copies of the TV apps go to Apple TV, volume uses the configured AVR, and Blu Ray uses a configured dock when a learned code is cached. Power off still needs the remote awake.
+While the remote is awake, commands go to the Remote 3. While it is asleep, the page and the app still send activity buttons. PlayStation buttons go to PlayStation control, Sky Q and the first copies of the TV apps go to Sky Q, Apple TV and the second copies of the TV apps go to Apple TV, volume uses the configured AVR, and Blu Ray uses a configured dock when a learned code is cached. Voice on Sky Q, Apple AirPlay, and HEOS sends Sky Q search, and a long press sends Help. Sky Q FIX, BBC iPlayer FIX, PlayStation Fix, Recover HDMI, Connect, and Disconnect use Home Assistant or PlayStation control. Power off still needs the remote awake. Amazon Stick direction and playback buttons still need the remote.
 
 ## Configuration
 

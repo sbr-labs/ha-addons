@@ -2047,7 +2047,11 @@ SKY_COMMANDS = {
     "play", "pause", "rewind", "fastforward", "stop", "record",
     "channelup", "channeldown", "red", "green", "yellow", "blue",
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    "search", "help",
 }
+PS5_CONTROL = "http://127.0.0.1:8456"
+LG_RECEIVER_SOURCE = "AVR"
+SKY_VOICE_ACTIVITIES = {"Sky Q", "Apple AirPlay", "HEOS"}
 APPLE_LABELS = {
     "back": "menu",
     "home": "home",
@@ -2143,13 +2147,13 @@ def send_playstation_button(button, press="short_press"):
     action = "press" if press in ("LONG", "long_press") else "tap"
     status, body = http_json(
         "POST",
-        "http://127.0.0.1:8456/button",
+        PS5_CONTROL + "/button",
         {"button": button, "action": action},
         timeout=16,
     )
     ok = status == 200 and isinstance(body, dict) and body.get("ok") is True
     if ok and action == "press":
-        http_json("POST", "http://127.0.0.1:8456/button", {"button": button, "action": "release"}, timeout=8)
+        http_json("POST", PS5_CONTROL + "/button", {"button": button, "action": "release"}, timeout=8)
     if ok:
         return {"ok": True, "path": "playstation"}
     return {"ok": False, "error": "PlayStation control did not take that button.", "path": "playstation"}
@@ -2164,6 +2168,136 @@ def heos_player():
     return ""
 
 
+def ha_turn_on(entity_id):
+    return bool(entity_id) and ha_service("media_player", "turn_on", entity_id)
+
+
+def ha_select_source(entity_id, source):
+    return bool(entity_id) and ha_service("media_player", "select_source", entity_id, {"source": source})
+
+
+def finish_steps(steps, path):
+    for step in steps:
+        if step == "wait":
+            time.sleep(0.2)
+            continue
+        if step == "wait-hdmi":
+            time.sleep(3)
+            continue
+        if not step():
+            return {"ok": False, "error": "Home Assistant did not finish that input change.", "path": path}
+    return {"ok": True, "path": path}
+
+
+def send_sky_voice(press):
+    return send_sky_command("help" if press == "long_press" else "search")
+
+
+def send_sky_fix():
+    if not SKY_PLAYER or not DENON_PLAYER or not LG_PLAYER:
+        return {"ok": False, "error": "Sky Q FIX needs the television, receiver, and Sky Q in Home Assistant."}
+    return finish_steps([
+        lambda: ha_service("media_player", "turn_off", SKY_PLAYER),
+        "wait",
+        lambda: ha_select_source(DENON_PLAYER, "Sky Q"),
+        "wait",
+        lambda: ha_select_source(LG_PLAYER, LG_RECEIVER_SOURCE),
+        "wait",
+        lambda: ha_turn_on(SKY_PLAYER),
+    ], "sky-fix")
+
+
+def send_sky_input():
+    if not DENON_PLAYER or not LG_PLAYER:
+        return {"ok": False, "error": "Sky Input needs the television and receiver in Home Assistant."}
+    return finish_steps([
+        lambda: ha_select_source(LG_PLAYER, LG_RECEIVER_SOURCE),
+        "wait",
+        lambda: ha_select_source(DENON_PLAYER, "Sky Q"),
+    ], "sky-input")
+
+
+def send_bbc_iplayer_fix():
+    if not DENON_PLAYER or not LG_PLAYER:
+        return {"ok": False, "error": "BBC iPlayer FIX needs the television and receiver in Home Assistant."}
+    return finish_steps([
+        lambda: ha_turn_on(LG_PLAYER),
+        lambda: ha_turn_on(DENON_PLAYER),
+        lambda: ha_select_source(LG_PLAYER, "BBC iPlayer"),
+        lambda: ha_select_source(DENON_PLAYER, "TV Audio"),
+    ], "bbc-fix")
+
+
+def send_playstation_fix():
+    if not DENON_PLAYER or not LG_PLAYER or not PS5_SWITCH:
+        return {"ok": False, "error": "PlayStation Fix needs the television, receiver, and PlayStation switch in Home Assistant."}
+    return finish_steps([
+        lambda: ha_turn_on(LG_PLAYER),
+        "wait",
+        lambda: ha_turn_on(DENON_PLAYER),
+        "wait",
+        lambda: ha_select_source(LG_PLAYER, "Playstation 5"),
+        "wait",
+        lambda: ha_select_source(DENON_PLAYER, "PS5"),
+        "wait",
+        lambda: ha_service("switch", "turn_on", PS5_SWITCH),
+    ], "playstation-fix")
+
+
+def send_recover_hdmi():
+    if not DENON_PLAYER or not LG_PLAYER:
+        return {"ok": False, "error": "Recover HDMI needs the television and receiver in Home Assistant."}
+    return finish_steps([
+        lambda: ha_select_source(DENON_PLAYER, "TV Audio"),
+        "wait-hdmi",
+        lambda: ha_select_source(DENON_PLAYER, "PS5"),
+        lambda: ha_select_source(LG_PLAYER, "Playstation 5"),
+    ], "recover-hdmi")
+
+
+def send_playstation_session(path):
+    status, body = http_json("POST", PS5_CONTROL + path, {}, timeout=16)
+    ok = status == 200 and isinstance(body, dict) and body.get("ok") is True
+    if ok:
+        return {"ok": True, "path": "playstation"}
+    return {"ok": False, "error": "PlayStation control did not take that session command.", "path": "playstation"}
+
+
+def send_direct_label(name, label, control_id=""):
+    key = normalize_label(label)
+    press = "long_press" if str(control_id).endswith(":long") or key.endswith(" hold") else "short_press"
+    activity = name or ""
+    if key == "voice" and activity in SKY_VOICE_ACTIVITIES:
+        return send_sky_voice(press)
+    if key == "fix" and activity in ("Sky Q",):
+        return send_sky_fix()
+    if key == "sky input" and activity == "Sky Q":
+        return send_sky_input()
+    if key == "fix" and activity == "BBC IPlayer":
+        return send_bbc_iplayer_fix()
+    if activity == "PlayStation 5" and key == "fix":
+        return send_playstation_fix()
+    if activity == "PlayStation 5" and key == "recover hdmi":
+        return send_recover_hdmi()
+    if activity == "PlayStation 5" and key == "connect":
+        return send_playstation_session("/reconnect")
+    if activity == "PlayStation 5" and key == "disconnect":
+        return send_playstation_session("/disconnect")
+    return None
+
+
+def send_direct_control(entity_id, control_id):
+    entity_id = resolve_activity_id(entity_id)
+    name = activity_name_for_id(entity_id)
+    label = cached_control_label(entity_id, control_id)
+    if not label and str(control_id).startswith("button:"):
+        button = control_id.split(":", 1)[1]
+        if button.endswith(":long"):
+            button = button[:-5]
+        label = BUTTON_LABELS.get(button) or ""
+    return send_direct_label(name, label, control_id)
+
+
 def send_asleep_label(entity_id, name, label, control_id=""):
     choice, base_name = activity_choice_for(entity_id, name)
     device = asleep_device(base_name or name, choice)
@@ -2172,6 +2306,9 @@ def send_asleep_label(entity_id, name, label, control_id=""):
     press = "long_press" if str(control_id).endswith(":long") or key.endswith(" hold") else "short_press"
     if not label:
         return {"ok": False, "error": "That control is not in the saved buttons."}
+    direct = send_direct_label(base_name or name, label, control_id)
+    if direct is not None:
+        return direct
     if key in ("off", "power", "power off"):
         return {"ok": False, "error": "This page does not turn devices off while the remote is asleep."}
     if device == "playstation":
@@ -2272,6 +2409,9 @@ def send_playstation_control(entity_id, control_id):
 def send_activity_control(entity_id, control_id):
     if str(control_id).startswith("ps5:"):
         return send_playstation_control(entity_id, control_id)
+    direct = send_direct_control(entity_id, control_id)
+    if direct is not None:
+        return direct
     alive, _version = remote_alive()
     if not alive:
         return send_asleep_control(entity_id, control_id)

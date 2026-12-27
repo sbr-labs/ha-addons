@@ -20,6 +20,6 @@ Universal Remote 3 finds this add-on on the home network. If discovery fails, op
 
 ## Fallback
 
-While the Remote 3 is awake, this add-on sends commands to the remote. While the remote is asleep or flat, the add-on keeps the last activity and saved buttons, and sends PlayStation, Sky Q, Apple TV, volume, and cached Blu Ray commands through Home Assistant or a configured dock. Power off still needs the remote awake.
+While the Remote 3 is awake, this add-on sends commands to the remote. While the remote is asleep or flat, the add-on keeps the last activity and saved buttons, and sends PlayStation, Sky Q, Apple TV, volume, and cached Blu Ray commands through Home Assistant or a configured dock. Voice on Sky Q, Apple AirPlay, and HEOS sends the Sky Q search button, and a long press sends Help. Sky Q FIX, BBC iPlayer FIX, PlayStation Fix, Recover HDMI, Connect, and Disconnect go to Home Assistant or PlayStation control. Power off still needs the remote awake. Amazon Stick direction and playback buttons still need the remote.
 
 Mapped media buttons such as Previous, Next, and Stop stay on the phone page. When the current activity can seek, the page shows a media time slider.
