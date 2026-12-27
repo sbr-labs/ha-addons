@@ -26,6 +26,8 @@ import logging
 import os
 import signal
 import socket
+import threading
+import time
 from typing import Optional
 from urllib.parse import quote, urlparse
 
@@ -170,6 +172,7 @@ class PS5Controller:
         self.profiles = profiles
         self.device = RPDevice(host)
         self._lock = asyncio.Lock()
+        self._status_lock = asyncio.Lock()
         self._last_activity = 0.0
         self._idle_task: Optional[asyncio.Task] = None
         # Rapid-tap state: button -> last_tap_monotonic; loop task per button
@@ -199,7 +202,14 @@ class PS5Controller:
         self._psn: Optional["PsnPresence"] = None
 
     def refresh_status(self) -> dict:
+        # pyremoteplay discovery waits up to 3 seconds on the calling thread.
+        # Keep the synchronous form for callers that are already off the loop.
         return self.device.get_status() or {}
+
+    async def refresh_status_async(self) -> dict:
+        """Refresh PlayStation status without blocking the HTTP event loop."""
+        async with self._status_lock:
+            return await asyncio.to_thread(self.refresh_status)
 
     @property
     def is_on(self) -> bool:
@@ -326,7 +336,7 @@ class PS5Controller:
     async def ensure_session(self, force: bool = False) -> bool:
         async with self._lock:
             self._last_activity = asyncio.get_event_loop().time()
-            self.refresh_status()
+            await self.refresh_status_async()
             if not self.is_on:
                 log.warning("PS5 not on — can't start session")
                 return False
@@ -349,7 +359,15 @@ class PS5Controller:
                 log.error("Failed to create session")
                 return False
 
-            ok = await self.device.connect()
+            try:
+                ok = await asyncio.wait_for(self.device.connect(), timeout=15)
+            except asyncio.TimeoutError:
+                log.error("Connect timed out")
+                try:
+                    self.device.disconnect()
+                except Exception:
+                    pass
+                return False
             if not ok:
                 log.error("Failed to connect")
                 return False
@@ -638,7 +656,7 @@ def make_app(controller: PS5Controller) -> web.Application:
         return web.json_response({"ok": ok, "session": controller.session_ready()})
 
     async def handle_state(req: web.Request) -> web.Response:
-        controller.refresh_status()
+        await controller.refresh_status_async()
         host_hdr = public_http_host(req)
         image = ""
         title = controller.app_id or ""
@@ -838,7 +856,7 @@ async def keepalive_loop(controller: "PS5Controller") -> None:
         try:
             now = asyncio.get_event_loop().time()
             paused = now < controller._pause_until
-            controller.refresh_status()
+            await controller.refresh_status_async()
             if controller.is_on:
                 # Title metadata comes from PSN presence (firmware 13+)
                 # and/or DDP. Cover lookup does not need our RP session,
@@ -858,6 +876,31 @@ async def keepalive_loop(controller: "PS5Controller") -> None:
         except Exception:
             log.exception("keepalive error")
         await asyncio.sleep(KEEPALIVE_S)
+
+
+def start_loop_watchdog(loop: asyncio.AbstractEventLoop) -> None:
+    """Exit if the event loop stops running, so Supervisor can restart us.
+
+    A blocked loop cannot answer /health. The watchdog thread does not open a
+    Remote Play session and does not put the PlayStation into standby.
+    """
+    beat = {"at": time.monotonic()}
+
+    def mark() -> None:
+        beat["at"] = time.monotonic()
+        loop.call_later(2.0, mark)
+
+    loop.call_soon(mark)
+
+    def watch() -> None:
+        while True:
+            time.sleep(5.0)
+            stalled = time.monotonic() - beat["at"]
+            if stalled > 25.0:
+                log.error("Event loop stalled for %.0fs; exiting for restart", stalled)
+                os._exit(1)
+
+    threading.Thread(target=watch, name="ps5-loop-watchdog", daemon=True).start()
 
 
 async def amain() -> None:
@@ -886,7 +929,7 @@ async def amain() -> None:
     # establishes session on demand (~10 sec lag for that first press).
     if PREWARM:
         try:
-            controller.refresh_status()
+            await controller.refresh_status_async()
             if controller.is_on:
                 log.info("PS5 already awake at startup — skipping pre-warm "
                          "(would interrupt active DualSense gameplay)")
@@ -939,6 +982,7 @@ async def amain() -> None:
     loop = asyncio.get_event_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
+    start_loop_watchdog(loop)
     await stop.wait()
 
     log.info("Shutting down")
