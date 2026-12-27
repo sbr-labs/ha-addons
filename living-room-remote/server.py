@@ -21,6 +21,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
+import direct_now
+
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("DATA_DIR") or "/data")
 SEED = ROOT / "seed"
@@ -1487,41 +1489,22 @@ def sky_timeline():
 
 
 def activity_timeline(activity):
-    alive, _version = remote_alive()
-    if alive:
-        timeline = player_timeline(remote_activity_player(activity))
-        if timeline:
-            return timeline
-    roles = {
-        "Sky Q": SKY_PLAYER,
-        "Netflix": SKY_PLAYER,
-        "Prime": SKY_PLAYER,
-        "BBC IPlayer": SKY_PLAYER,
-        "DAZN": SKY_PLAYER,
-        "Disney+": SKY_PLAYER,
-        "YouTube TV": SKY_PLAYER,
-        "Apple TV": APPLETV_PLAYER,
-        "Apple AirPlay": APPLETV_PLAYER,
-        "YouTube": APPLETV_PLAYER,
-        "BBC iPlayer": APPLETV_PLAYER,
-        "Blu Ray": BLURAY_PLAYER,
-        "HEOS": DENON_PLAYER,
-    }
-    entity = roles.get(activity) or ""
-    timeline = player_timeline(ha_record(entity) if entity else None)
-    if timeline:
-        return timeline
-    if activity in SKY_ACTIVITIES:
-        return sky_timeline()
+    direct = direct_now.read_activity(activity)
+    if direct.get("duration") and direct.get("position") is not None:
+        return {
+            "position": direct.get("position"),
+            "duration": direct.get("duration"),
+            "seek": False,
+            "media_state": direct.get("state") or "",
+        }
     return None
 
 
 def now_playing_payload(activity):
     room_on = bool(activity and activity != "Power Off")
-    denon = ha_record(DENON_PLAYER) or {}
-    denon_attrs = denon.get("attributes") or {}
-    volume = volume_percent(denon_attrs.get("volume_level"))
-    muted = bool(denon_attrs.get("is_volume_muted"))
+    denon = direct_now.denon_now()
+    volume = denon.get("volume")
+    muted = bool(denon.get("muted"))
     volume_label = ""
     if volume is not None and muted:
         volume_label = f"Volume {volume:g}%, muted"
@@ -1533,48 +1516,21 @@ def now_playing_payload(activity):
     detail = ""
     kind = "off"
     artwork = ""
+    media_state = ""
+    position = None
+    duration = None
     cache = read_json(CACHE, {})
     alive, _version = remote_alive()
-    if room_on and activity == "Sky Q":
-        sky = ha_record(SKY_PLAYER) or {}
-        sky_attrs = sky.get("attributes") or {}
-        channel = str(sky_attrs.get("media_channel") or sky_attrs.get("source") or "").strip()
-        programme = str(sky_attrs.get("media_series_title") or "").strip()
-        media_title = str(sky_attrs.get("media_title") or "").strip()
-        playing = str(sky.get("state") or "") in {"playing", "paused"} and bool(channel or programme or media_title)
-        if programme and programme != channel:
-            detail = programme
-        elif media_title and media_title != channel:
-            detail = media_title
-        if playing:
-            kind = "sky"
-            title = channel or detail or "Sky Q"
-        else:
-            kind = "activity"
-            title = "Sky Q"
-            detail = ""
-    elif room_on and activity in ("Apple TV", "Apple AirPlay"):
-        apple = ha_record(APPLETV_PLAYER) or {}
-        apple_attrs = apple.get("attributes") or {}
-        playing = str(apple.get("state") or "") in {"playing", "paused"}
-        title = str(apple_attrs.get("media_title") or apple_attrs.get("app_name") or "").strip()
-        detail = str(apple_attrs.get("media_artist") or apple_attrs.get("app_name") or "").strip()
-        kind = "activity"
-        if not (playing and title):
-            title = str(activity or "")
-            detail = ""
-    elif room_on and activity == "Blu Ray":
-        player = ha_record(BLURAY_PLAYER) or {}
-        attrs = player.get("attributes") or {}
-        media_title = str(attrs.get("media_title") or "").strip()
-        kind = "activity"
-        title = media_title or "Blu Ray"
-    elif room_on:
-        kind = "activity"
-        title = str(activity or "")
     if room_on:
+        direct = direct_now.read_activity(activity)
+        title = str(direct.get("title") or "").strip() or str(activity or "")
+        detail = str(direct.get("detail") or "").strip()
+        media_state = str(direct.get("state") or "")
+        position = direct.get("position")
+        duration = direct.get("duration")
+        kind = "sky" if direct.get("source") == "sky" and direct.get("title") else "activity"
         artwork = current_artwork(cache, alive)
-    payload = {
+    return {
         "room_on": room_on,
         "kind": kind,
         "title": title,
@@ -1584,14 +1540,10 @@ def now_playing_payload(activity):
         "volume_label": volume_label,
         "artwork": artwork,
         "seek": False,
-        "position": None,
-        "duration": None,
-        "media_state": "",
+        "position": position,
+        "duration": duration,
+        "media_state": media_state,
     }
-    timeline = activity_timeline(activity) if room_on else None
-    if timeline:
-        payload.update(timeline)
-    return payload
 
 
 def now_payload():
