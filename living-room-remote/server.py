@@ -1838,8 +1838,6 @@ def fetch_activity_controls(entity_id):
             pname = page.get("name")
             if isinstance(pname, dict):
                 pname = pname.get("en") or pname.get("en_US") or next(iter(pname.values()), "")
-            if str(pname).lower() == "lights":
-                continue
             page_items = page.get("items")
             if not page_items and page.get("page_id"):
                 pstatus, detail = http_json("GET", f"http://{REMOTE}/api/activities/{quote(entity_id, safe='')}/ui/pages/{quote(str(page.get('page_id')), safe='')}", headers=remote_headers())
@@ -1850,6 +1848,40 @@ def fetch_activity_controls(entity_id):
                 command = item.get("command") or {}
                 cmd = command.get("cmd_id") or ""
                 icon = str(item.get("icon") or "")
+                kind = str(item.get("type") or "text")
+                item_id = f"page:{page.get('page_id')}:{index}"
+                if kind == "media_player":
+                    items.append({
+                        "id": item_id,
+                        "label": "Now playing",
+                        "repeat": False,
+                        "kind": "media",
+                        "icon": "",
+                        "artwork": "",
+                    })
+                    continue
+                if kind == "sensor":
+                    label = command_label(item) or "Sensor"
+                    items.append({
+                        "id": item_id,
+                        "label": label,
+                        "repeat": False,
+                        "kind": "sensor",
+                        "icon": icon,
+                        "artwork": "",
+                    })
+                    continue
+                if kind == "icon" and not cmd and icon:
+                    cache_remote_icon(icon)
+                    items.append({
+                        "id": item_id,
+                        "label": "Activity",
+                        "repeat": False,
+                        "kind": "image",
+                        "icon": icon,
+                        "artwork": icon_artwork_id(icon) if artwork_ready(icon_artwork_id(icon)) else "",
+                    })
+                    continue
                 if not cmd or cmd in SKIP_COMMANDS or "power-off" in icon:
                     continue
                 label = command_label(item)
@@ -1860,9 +1892,10 @@ def fetch_activity_controls(entity_id):
                 if icon:
                     cache_remote_icon(icon)
                 items.append({
-                    "id": f"page:{page.get('page_id')}:{index}",
+                    "id": item_id,
                     "label": label,
                     "repeat": False,
+                    "kind": "button",
                     "icon": icon,
                     "artwork": icon_artwork_id(icon) if artwork_ready(icon_artwork_id(icon)) else "",
                 })

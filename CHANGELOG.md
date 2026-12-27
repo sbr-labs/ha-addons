@@ -4,6 +4,11 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.17] - 2026-12-23
+
+### Changed
+- Activity controls include the Remote 3 touchscreen pages, including pages that only show media or the activity image.
+
 ## Living Room Remote [1.0.16] - 2026-12-23
 
 ### Fixed
