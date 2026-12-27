@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 *.pyo
 .DS_Store
+*.p8
+apns.json
+live-activity.json
+AuthKey_*.p8

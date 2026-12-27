@@ -24,6 +24,17 @@ Set the Remote 3 address and each dock address in the add-on Configuration tab. 
 
 On the home Wi-Fi, open `http://<home-assistant-lan-ip>:8793`.
 
+## Setup
+
+1. Install the add-on and set the Remote 3 address on the Configuration tab.
+2. Leave the device fields blank to use the common defaults: LG or webOS television, Denon receiver, Sky Q, Apple TV, PlayStation, and Blu-ray, when those Home Assistant items can be recognised by name.
+3. Start the add-on and open the web page.
+4. Tap **Edit** to pick any Home Assistant item, change lights and buttons, and save the layout.
+
+The Home Assistant Configuration tab cannot show a live entity picker. **Edit** is where a user chooses their own devices, buttons, and layout. An existing saved layout is kept.
+
+The Configuration tab still holds the Remote 3 address, dock addresses, and the first entity values used to seed the page.
+
 The Universal Remote 3 app finds this add-on on the home network. If discovery fails, tap the gear at the top right and enter the server address. If Home Assistant is unavailable, the app uses the backup server when that server is advertised.
 
 ## What it serves
@@ -31,13 +42,18 @@ The Universal Remote 3 app finds this add-on on the home network. If discovery f
 The add-on serves the same API the page and the app already use:
 
 - `GET /` — phone page
+- `GET /edit` — page editor
 - `GET /api/status`
+- `GET /api/setup` — saved layout and role list
+- `GET /api/entities` — Home Assistant items available to pick
+- `POST /api/setup` — save the chosen devices, buttons, and layout
 - `GET /api/controls?entity_id=`
 - `GET /api/artwork?id=` — activity or button artwork, served by this add-on
 - `GET /api/power` — power plan only
-- `POST /api/activity`, `/api/button`, `/api/control`, `/api/fallback`, `/api/screen`, `/api/power`, `/api/ir`, `/api/wake`
+- `GET /api/live-activity` — whether a Live Activity push token is registered
+- `POST /api/activity`, `/api/button`, `/api/control`, `/api/seek`, `/api/fallback`, `/api/screen`, `/api/power`, `/api/ir`, `/api/wake`, `/api/live-activity`
 
-While the remote is awake, commands go to the Remote 3. While it is asleep, activity buttons stay visible and disabled, volume can use the configured AVR through Home Assistant, lights use the configured Home Assistant entities, Screen uses the configured screen buttons, and cached learned Blu Ray Display, Info, or cursor commands can go through a configured dock.
+While the remote is awake, commands go to the Remote 3. While it is asleep, the page and the app still send activity buttons. PlayStation buttons go to PlayStation control, Sky Q and the first copies of the TV apps go to Sky Q, Apple TV and the second copies of the TV apps go to Apple TV, volume uses the configured AVR, and Blu Ray uses a configured dock when a learned code is cached. Voice on Sky Q, Apple AirPlay, and HEOS sends search to the Sky Q box, and a long press sends Help. Sky Q FIX, Sky Input, BBC iPlayer FIX, PlayStation Fix, and Recover HDMI talk to the Sky Q box, television, and receiver. Connect and Disconnect go to PlayStation control, and PS hold holds the PS button for 1 second before releasing. Sky Q, Apple AirPlay, and HEOS direction, channel, and playback buttons go to the Sky Q box. Apple TV channel buttons go to the Apple TV remote. Blu Ray channel buttons and the saved Back hold go to the television. Audyssey goes to the receiver. Power Off uses the saved room off steps and leaves the PlayStation on, including while Remote 3 is asleep. Activity start uses the saved start steps already on the add-on when Remote 3 is asleep. Apple TV App Switcher sends Home twice. Amazon Stick is off, and its control ports stay closed while it is off. Stick buttons are not sent, and the stick is not turned on. Volume, Mute, and Audyssey on that activity still go to the receiver.
 
 ## Configuration
 
@@ -51,6 +67,8 @@ Optional, used for fallback while the remote is asleep:
 - Remote 3 MAC address for the wake packet
 - Home Assistant entity ids for the activity select, TV, AVR, Sky Q, Apple TV, PlayStation, Blu-ray, lights, and screen buttons
 - Unfolded Circle entity ids for Screen and Blu-ray IR
+
+After the add-on is running, use **Edit** on the phone page to pick those Home Assistant items from a list and to change the buttons and layout.
 
 Listen port defaults to `8793`.
 
