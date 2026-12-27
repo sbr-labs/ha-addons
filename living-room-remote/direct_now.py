@@ -58,6 +58,11 @@ def _cached(key, ttl, loader):
     return value
 
 
+def forget_cache(key):
+    with _lock:
+        _cache.pop(key, None)
+
+
 def _entries():
     path = Path("/config/.storage/core.config_entries")
     try:

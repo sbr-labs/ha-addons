@@ -635,17 +635,32 @@ def command_turns_playstation_off(entity_id, cmd_id, params):
     return command in OFF_COMMANDS or param_command in OFF_COMMANDS or command.endswith(".off")
 
 
+def forget_denon_volume():
+    forget = getattr(direct_now, "forget_cache", None)
+    if forget:
+        forget("denon")
+
+
 def denon_volume(button):
     if button == "VOLUME_UP":
-        return {"ok": ha_service("media_player", "volume_up", DENON_PLAYER), "path": "denon"}
+        ok = ha_service("media_player", "volume_up", DENON_PLAYER)
+        if ok:
+            forget_denon_volume()
+        return {"ok": ok, "path": "denon"}
     if button == "VOLUME_DOWN":
-        return {"ok": ha_service("media_player", "volume_down", DENON_PLAYER), "path": "denon"}
+        ok = ha_service("media_player", "volume_down", DENON_PLAYER)
+        if ok:
+            forget_denon_volume()
+        return {"ok": ok, "path": "denon"}
     if button == "MUTE":
         muted = False
         status, raw = http_json("GET", f"{_secrets['ha_url']}/api/states/{DENON_PLAYER}", headers=ha_headers())
         if status == 200 and isinstance(raw, dict):
             muted = bool((raw.get("attributes") or {}).get("is_volume_muted"))
-        return {"ok": ha_service("media_player", "volume_mute", DENON_PLAYER, {"is_volume_muted": not muted}), "path": "denon"}
+        ok = ha_service("media_player", "volume_mute", DENON_PLAYER, {"is_volume_muted": not muted})
+        if ok:
+            forget_denon_volume()
+        return {"ok": ok, "path": "denon"}
     return {"ok": False, "error": "Unknown volume command"}
 
 
@@ -1774,15 +1789,24 @@ class Handler(BaseHTTPRequestHandler):
 def fallback(body):
     action = body.get("action")
     if action == "denon_vol_up":
-        return {"ok": ha_service("media_player", "volume_up", DENON_PLAYER)}
+        ok = ha_service("media_player", "volume_up", DENON_PLAYER)
+        if ok:
+            forget_denon_volume()
+        return {"ok": ok}
     if action == "denon_vol_down":
-        return {"ok": ha_service("media_player", "volume_down", DENON_PLAYER)}
+        ok = ha_service("media_player", "volume_down", DENON_PLAYER)
+        if ok:
+            forget_denon_volume()
+        return {"ok": ok}
     if action == "denon_mute":
         muted = False
         status, raw = http_json("GET", f"{_secrets['ha_url']}/api/states/{DENON_PLAYER}", headers=ha_headers())
         if status == 200 and isinstance(raw, dict):
             muted = bool((raw.get("attributes") or {}).get("is_volume_muted"))
-        return {"ok": ha_service("media_player", "volume_mute", DENON_PLAYER, {"is_volume_muted": not muted})}
+        ok = ha_service("media_player", "volume_mute", DENON_PLAYER, {"is_volume_muted": not muted})
+        if ok:
+            forget_denon_volume()
+        return {"ok": ok}
     if action == "lg_info":
         return {"ok": ha_service("webostv", "button", LG_PLAYER, {"button": "INFO"})}
     if action == "sky":
