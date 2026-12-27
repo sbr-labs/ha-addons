@@ -319,7 +319,7 @@
       if (!chosenByUser && current) activityEl.value = current.entity_id || current;
       if (activityEl.value && activityEl.value !== loadedEntity) loadControls(activityEl.value);
       document.getElementById('startActivity').disabled = !activityEl.value;
-      document.getElementById('power').disabled = !remoteAwake;
+      document.getElementById('power').disabled = false;
       document.querySelectorAll('[data-btn]').forEach(btn => {
         const volume = btn.dataset.btn === 'VOLUME_UP' || btn.dataset.btn === 'VOLUME_DOWN' || btn.dataset.btn === 'MUTE';
         btn.disabled = !remoteAwake && !volume;

@@ -226,6 +226,18 @@ def denon_power_on():
     return denon_send("PWON")
 
 
+def denon_power_off():
+    return denon_send("PWSTANDBY")
+
+
+def denon_mute():
+    return denon_send("MUON")
+
+
+def denon_dim_off():
+    return denon_send("DIM OFF")
+
+
 def denon_input(name):
     command = DENON_INPUTS.get(name)
     return bool(command) and denon_send(command)
@@ -323,6 +335,10 @@ def lg_request(uri, payload=None):
 
 def lg_power_on():
     return lg_request("ssap://system/turnOn")
+
+
+def lg_power_off():
+    return lg_request("ssap://system/turnOff")
 
 
 def lg_input(input_id):

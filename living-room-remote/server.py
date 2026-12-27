@@ -397,13 +397,22 @@ def read_artwork(artwork_id):
 def seed_data_files():
     DATA.mkdir(parents=True, exist_ok=True)
     ARTWORK.mkdir(parents=True, exist_ok=True)
-    fallback_path = DATA / "fallback.json"
-    if fallback_path.is_file():
-        loaded = read_json(fallback_path, {})
-        if isinstance(loaded, dict):
-            FALLBACK_START.clear()
-            FALLBACK_START.update(loaded)
+    loaded = load_fallback_start()
+    if loaded:
+        log("fallback start loaded for %d activities" % loaded)
     load_layout()
+
+
+def load_fallback_start():
+    fallback_path = DATA / "fallback.json"
+    if not fallback_path.is_file():
+        return 0
+    loaded = read_json(fallback_path, {})
+    if not isinstance(loaded, dict):
+        return 0
+    FALLBACK_START.clear()
+    FALLBACK_START.update(loaded)
+    return len(FALLBACK_START)
 
 
 def log(message):
@@ -1398,6 +1407,45 @@ def try_sync():
     return pending
 
 
+def start_steps_for(name, choice=""):
+    if not FALLBACK_START:
+        load_fallback_start()
+    for key in (choice, name):
+        if key and key in FALLBACK_START:
+            return FALLBACK_START.get(key) or []
+    label = str(choice or name or "")
+    if label.endswith(" 2") and label[:-2] in FALLBACK_START:
+        return FALLBACK_START.get(label[:-2]) or []
+    return []
+
+
+def run_saved_start(name, choice=""):
+    steps = start_steps_for(name, choice)
+    results = []
+    for step in steps:
+        if not isinstance(step, (list, tuple)) or len(step) < 2:
+            results.append(False)
+            continue
+        service, entity = step[0], step[1]
+        extra = step[2] if len(step) > 2 and isinstance(step[2], dict) else {}
+        domain, action = str(service).split(".", 1)
+        results.append(ha_service(domain, action, entity, extra))
+    blocked = []
+    if name == "Blu Ray":
+        blocked.append("Blu Ray power needs the handset blaster or a dock. This fallback does not send player power.")
+    if name == "PlayStation 5":
+        blocked.append("PlayStation start uses the saved steps. This page does not turn the PlayStation off.")
+    if name == "Amazon Stick":
+        blocked.append("Amazon Stick is off. The saved start steps can set the television and receiver. Stick buttons still cannot be sent while the stick is off.")
+    return {
+        "ok": any(results) if results else False,
+        "path": "saved-start",
+        "steps_ok": sum(1 for item in results if item),
+        "blocked": blocked,
+        "error": None if results else "The saved start steps for that activity are not loaded.",
+    }
+
+
 def start_activity(name, entity_id=None):
     alive, _version = remote_alive()
     if alive:
@@ -1434,17 +1482,9 @@ def start_activity(name, entity_id=None):
         cache = read_json(CACHE, {})
         match = next((item for item in cache.get("activities") or [] if item.get("entity_id") == entity_id), None)
         name = None if not match else match.get("name")
-    write_json(STATE, {"activity": name, "sync": "waiting", "saved": time.time()})
-    results = []
-    for service, entity, extra in FALLBACK_START.get(name, []):
-        domain, action = service.split(".", 1)
-        results.append(ha_service(domain, action, entity, extra))
-    blocked = []
-    if name == "Blu Ray":
-        blocked.append("Blu Ray power needs the handset blaster or a dock. This fallback does not send player power.")
-    if name == "PlayStation 5":
-        blocked.append("PlayStation start only sets the TV and Denon inputs. Direction and playback buttons use PlayStation control. This page does not turn the PlayStation off.")
-    return {"ok": any(results) if results else False, "path": "fallback", "steps_ok": sum(1 for item in results if item), "blocked": blocked}
+    choice, base_name = activity_choice_for(entity_id, name)
+    write_json(STATE, {"activity": choice or name, "sync": "waiting", "saved": time.time()})
+    return run_saved_start(base_name or name, choice)
 
 
 def command_turns_playstation_off(entity_id, cmd_id, params):
@@ -1475,6 +1515,8 @@ def send_remote_button(button, press="short_press"):
     if not alive:
         if button in ("VOLUME_UP", "VOLUME_DOWN", "MUTE"):
             return denon_volume(button)
+        if button == "POWER":
+            return send_saved_power_off()
         label = BUTTON_LABELS.get(button)
         if not label:
             return {"ok": False, "error": "That button needs the remote awake."}
@@ -2140,6 +2182,18 @@ def send_apple_command(command):
     return {"ok": ha_service("remote", "send_command", APPLETV_REMOTE, {"command": command}), "path": "appletv"}
 
 
+def send_apple_app_switcher():
+    if not APPLETV_REMOTE:
+        return {"ok": False, "error": "Apple TV is not configured for Home Assistant fallback."}
+    ok = ha_service(
+        "remote",
+        "send_command",
+        APPLETV_REMOTE,
+        {"command": "home", "num_repeats": 2, "delay_secs": 0.2},
+    )
+    return {"ok": ok, "path": "appletv"}
+
+
 def send_playstation_button(button, press="short_press"):
     action = "press" if press in ("LONG", "long_press") else "tap"
     status, body = http_json(
@@ -2301,6 +2355,12 @@ def send_asleep_label(entity_id, name, label, control_id=""):
         if direct_control.denon_audyssey(mode):
             return {"ok": True, "path": "denon"}
         return {"ok": False, "error": "The receiver did not take that Audyssey command.", "path": "denon"}
+    if key in ("volume +", "vol +", "volume up"):
+        return denon_volume("VOLUME_UP")
+    if key in ("volume -", "vol -", "volume down"):
+        return denon_volume("VOLUME_DOWN")
+    if key == "mute":
+        return denon_volume("MUTE")
     if key in ("screen on", "screen off"):
         if direct_control.lg_screen(key == "screen on"):
             return {"ok": True, "path": "lg"}
@@ -2354,6 +2414,10 @@ def send_asleep_label(entity_id, name, label, control_id=""):
         command = APPLE_LABELS.get(key)
         if command:
             return send_apple_command(command)
+        if key == "app switcher":
+            return send_apple_app_switcher()
+        if key.startswith("swipe"):
+            return {"ok": False, "error": "Apple TV swipe has no remote command. The Apple TV library can send a swipe, and this add-on does not open that session."}
         if key in ("channel +", "channel -"):
             return send_apple_command("channel_up" if key == "channel +" else "channel_down")
         if key.startswith("channel"):
@@ -2377,7 +2441,7 @@ def send_asleep_label(entity_id, name, label, control_id=""):
             return {"ok": True, "path": "lg"}
         return {"ok": False, "error": "The television did not take Info.", "path": "lg"}
     if name == "Amazon Stick" or base_name == "Amazon Stick":
-        return {"ok": False, "error": "Amazon Stick has no answering control port. Direction, play, rewind, and fast forward are Remote 3 Bluetooth. Back, Home, OK, channel, and Menu need the stick Android debug port, and that port is not answering."}
+        return {"ok": False, "error": "Amazon Stick is off, and its control ports are closed while it is off. Stick buttons were not sent, and the stick was not turned on. Volume, Mute, and Audyssey still go to the receiver."}
     return {"ok": False, "error": label + " needs the remote awake."}
 
 
@@ -2458,72 +2522,61 @@ def send_activity_control(entity_id, control_id):
     return {"ok": send_status in (200, 204), "status": send_status}
 
 
-def send_power_off():
-    alive, _version = remote_alive()
-    if not alive:
-        return {"ok": False, "error": "Remote is asleep or off."}
-    refresh_cache()
+def power_off_steps(name):
+    steps = []
+    if name == "Screen Cleaning":
+        return steps
+    steps.append(("lg-off", direct_control.lg_power_off))
+    if name in ("Sky Q", "Apple AirPlay", "HEOS"):
+        steps.append(("sky-off", direct_control.sky_turn_off))
+    if name in ("Apple TV", "Apple AirPlay", "YouTube", "BBC iPlayer") or str(name or "").endswith(" 2"):
+        steps.append(("apple-off", lambda: ha_service("media_player", "turn_off", APPLETV_PLAYER)))
+    if name in ("Sky Q", "Apple TV", "PlayStation 5"):
+        steps.append(("denon-mute", direct_control.denon_mute))
+        steps.append(("denon-dim", direct_control.denon_dim_off))
+    else:
+        steps.append(("denon-off", direct_control.denon_power_off))
+    if name == "Blu Ray":
+        steps.append(("bluray-off", lambda: dock_ir("POWER_OFF", allow_power=True).get("ok") is True))
+    return steps
+
+
+def send_saved_power_off():
     cache = read_json(CACHE, {})
-    name = current_activity(cache)
-    activity = find_activity(cache, name) if name else None
-    if not activity:
+    alive, _version = remote_alive()
+    name = shown_activity(cache, alive) or current_activity(cache) or ""
+    if not name or name == "Power Off":
         return {"ok": False, "error": "No running activity to turn off."}
-    status, mapping = http_json(
-        "GET",
-        f"http://{REMOTE}/api/activities/{activity['entity_id']}/buttons/POWER",
-        headers=remote_headers(),
-    )
-    action = mapping.get("short_press") if status == 200 and isinstance(mapping, dict) else None
-    if isinstance(action, dict) and action.get("cmd_id") and action.get("entity_id"):
-        payload = {"cmd_id": action["cmd_id"]}
-        if action.get("params"):
-            payload["params"] = action["params"]
-        send_status, _body = http_json(
-            "PUT",
-            f"http://{REMOTE}/api/entities/{action['entity_id']}/command",
-            payload,
-            headers=remote_headers(),
-            timeout=20,
-        )
-        refresh_cache()
-        return {"ok": send_status in (200, 204), "path": "mapped", "activity": name, "status": send_status}
-    send_status, _body = http_json(
-        "PUT",
-        f"http://{REMOTE}/api/entities/{activity['entity_id']}/command",
-        {"cmd_id": "activity.off"},
-        headers=remote_headers(),
-        timeout=30,
-    )
-    if send_status not in (200, 204):
-        send_status, _body = http_json(
-            "PUT",
-            f"http://{REMOTE}/api/entities/{activity['entity_id']}/command",
-            {"cmd_id": "off"},
-            headers=remote_headers(),
-            timeout=30,
-        )
-    refresh_cache()
-    return {"ok": send_status in (200, 204), "path": "activity.off", "activity": name, "status": send_status}
+    steps = power_off_steps(name)
+    if not steps:
+        return {"ok": False, "error": "Screen Cleaning has no saved off sequence."}
+    failed = []
+    for label, step in steps:
+        if label != "lg-off":
+            time.sleep(0.2)
+        if not step():
+            failed.append(label)
+    write_json(STATE, {"activity": "Power Off", "sync": "waiting", "saved": time.time()})
+    return {
+        "ok": not failed,
+        "path": "saved-off",
+        "activity": name,
+        "failed": failed,
+        "playstation": "left on",
+    }
+
+
+def send_power_off():
+    return send_saved_power_off()
 
 
 def power_plan():
     alive, _version = remote_alive()
-    if not alive:
-        return {"ok": False, "error": "Remote is asleep or off."}
     cache = read_json(CACHE, {})
-    name = current_activity(cache)
-    activity = find_activity(cache, name) if name else None
-    if not activity:
+    name = shown_activity(cache, alive) or current_activity(cache)
+    if not name:
         return {"ok": True, "activity": None, "action": "none"}
-    status, mapping = http_json(
-        "GET",
-        f"http://{REMOTE}/api/activities/{activity['entity_id']}/buttons/POWER",
-        headers=remote_headers(),
-    )
-    action = mapping.get("short_press") if status == 200 and isinstance(mapping, dict) else None
-    if isinstance(action, dict) and action.get("cmd_id"):
-        return {"ok": True, "activity": name, "action": "mapped", "command": action.get("cmd_id")}
-    return {"ok": True, "activity": name, "action": "activity.off"}
+    return {"ok": True, "activity": name, "action": "saved-off", "playstation": "left on"}
 
 
 def send_screen(turn_on):
@@ -2562,8 +2615,9 @@ def send_remote_ir(remote_id, command):
     return {"ok": status in (200, 204), "status": status, "path": "remote"}
 
 
-def dock_ir(command):
-    if command not in DOCK_IR:
+def dock_ir(command, allow_power=False):
+    allowed = DOCK_IR | ({"POWER_OFF"} if allow_power else set())
+    if command not in allowed:
         return {"ok": False, "error": "That Blu Ray command is not sent from this page."}
     hosts = [host for host in DOCKS if dock_alive(host)]
     if not hosts:
@@ -2822,7 +2876,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"ok": False, "error": "Unknown activity"})
                 return
             if name == "Power Off":
-                self._send(200, {"ok": False, "error": "Power Off is left to the physical remote so this page does not turn the PlayStation off."})
+                self._send(200, send_power_off())
                 return
             self._send(200, start_activity(name, entity_id))
             return
