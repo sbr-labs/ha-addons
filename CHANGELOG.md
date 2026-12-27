@@ -4,6 +4,11 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.22] - 2026-12-27
+
+### Fixed
+- Volume up, volume down, and mute commands now go directly to the receiver with immediate display updates even while Remote 3 is awake, instead of waiting on a Remote 3 round-trip and cache refresh.
+
 ## Living Room Remote [1.0.21] - 2026-12-27
 
 ### Added

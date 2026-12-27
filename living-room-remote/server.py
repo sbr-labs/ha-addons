@@ -1640,10 +1640,10 @@ def denon_volume(button):
 
 
 def send_remote_button(button, press="short_press"):
+    if button in ("VOLUME_UP", "VOLUME_DOWN", "MUTE"):
+        return denon_volume(button)
     alive, _version = remote_alive()
     if not alive:
-        if button in ("VOLUME_UP", "VOLUME_DOWN", "MUTE"):
-            return denon_volume(button)
         if button == "POWER":
             return send_saved_power_off()
         label = BUTTON_LABELS.get(button)
