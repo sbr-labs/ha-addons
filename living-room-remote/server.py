@@ -657,36 +657,20 @@ def current_denon_volume():
 
 
 def denon_volume(button):
-    if button == "VOLUME_UP":
-        before = current_denon_volume()
-        ok = ha_service("media_player", "volume_up", DENON_PLAYER)
-        if ok:
-            show_volume_after_command(button, before)
-        return {"ok": ok, "path": "denon"}
-    if button == "VOLUME_DOWN":
-        before = current_denon_volume()
-        ok = ha_service("media_player", "volume_down", DENON_PLAYER)
-        if ok:
-            show_volume_after_command(button, before)
-        return {"ok": ok, "path": "denon"}
-    if button == "MUTE":
-        before = current_denon_volume()
-        muted = False
-        status, raw = http_json("GET", f"{_secrets['ha_url']}/api/states/{DENON_PLAYER}", headers=ha_headers())
-        if status == 200 and isinstance(raw, dict):
-            muted = bool((raw.get("attributes") or {}).get("is_volume_muted"))
-        ok = ha_service("media_player", "volume_mute", DENON_PLAYER, {"is_volume_muted": not muted})
-        if ok:
-            show_volume_after_command(button, before)
-        return {"ok": ok, "path": "denon"}
-    return {"ok": False, "error": "Unknown volume command"}
+    if button not in ("VOLUME_UP", "VOLUME_DOWN", "MUTE"):
+        return {"ok": False, "error": "Unknown volume command"}
+    before = current_denon_volume()
+    ok = bool(direct_now.send_denon_button(button))
+    if ok:
+        show_volume_after_command(button, before)
+    return {"ok": ok, "path": "denon"}
 
 
 def send_remote_button(button, press="short_press"):
+    if button in ("VOLUME_UP", "VOLUME_DOWN", "MUTE"):
+        return denon_volume(button)
     alive, _version = remote_alive()
     if not alive:
-        if button in ("VOLUME_UP", "VOLUME_DOWN", "MUTE"):
-            return denon_volume(button)
         return {"ok": False, "error": "Remote is asleep or off. Use the fallback controls."}
     if button == "POWER":
         return send_power_off()
@@ -1807,27 +1791,11 @@ class Handler(BaseHTTPRequestHandler):
 def fallback(body):
     action = body.get("action")
     if action == "denon_vol_up":
-        before = current_denon_volume()
-        ok = ha_service("media_player", "volume_up", DENON_PLAYER)
-        if ok:
-            show_volume_after_command("VOLUME_UP", before)
-        return {"ok": ok}
+        return denon_volume("VOLUME_UP")
     if action == "denon_vol_down":
-        before = current_denon_volume()
-        ok = ha_service("media_player", "volume_down", DENON_PLAYER)
-        if ok:
-            show_volume_after_command("VOLUME_DOWN", before)
-        return {"ok": ok}
+        return denon_volume("VOLUME_DOWN")
     if action == "denon_mute":
-        before = current_denon_volume()
-        muted = False
-        status, raw = http_json("GET", f"{_secrets['ha_url']}/api/states/{DENON_PLAYER}", headers=ha_headers())
-        if status == 200 and isinstance(raw, dict):
-            muted = bool((raw.get("attributes") or {}).get("is_volume_muted"))
-        ok = ha_service("media_player", "volume_mute", DENON_PLAYER, {"is_volume_muted": not muted})
-        if ok:
-            show_volume_after_command("MUTE", before)
-        return {"ok": ok}
+        return denon_volume("MUTE")
     if action == "lg_info":
         return {"ok": ha_service("webostv", "button", LG_PLAYER, {"button": "INFO"})}
     if action == "sky":
@@ -1835,13 +1803,15 @@ def fallback(body):
         allowed = {"up", "down", "left", "right", "select", "backup", "play", "pause", "channelup", "channeldown"}
         if command not in allowed:
             return {"ok": False, "error": "Sky command not allowed"}
-        return {"ok": ha_service("media_player", "play_media", SKY_PLAYER, {"media_content_type": "skyq", "media_content_id": command})}
+        ok = bool(direct_now.send_sky_key(command))
+        return {"ok": ok, "path": "sky"}
     if action == "appletv":
         command = body.get("command")
         allowed = {"up", "down", "left", "right", "select", "menu", "home", "play_pause"}
         if command not in allowed:
             return {"ok": False, "error": "Apple TV command not allowed"}
-        return {"ok": ha_service("remote", "send_command", APPLETV_REMOTE, {"command": command})}
+        ok = bool(direct_now.send_apple_key(command))
+        return {"ok": ok, "path": "appletv"}
     if action == "light":
         entity = body.get("entity")
         if entity not in {item[0] for item in LIGHTS}:

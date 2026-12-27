@@ -1070,3 +1070,219 @@ def read_activity(activity, choice=""):
             "source": "lg",
         }
     return {"ok": False, "title": "", "detail": "", "state": "", "position": None, "duration": None, "artwork_url": "", "source": ""}
+
+_SKY_REMOTE_PORT = 49160
+_SKY_KEYS = {
+    "select": 1,
+    "backup": 2,
+    "dismiss": 2,
+    "channelup": 6,
+    "channeldown": 7,
+    "search": 10,
+    "home": 11,
+    "i": 14,
+    "up": 16,
+    "down": 17,
+    "left": 18,
+    "right": 19,
+    "red": 32,
+    "green": 33,
+    "yellow": 34,
+    "blue": 35,
+    "0": 48,
+    "1": 49,
+    "2": 50,
+    "3": 51,
+    "4": 52,
+    "5": 53,
+    "6": 54,
+    "7": 55,
+    "8": 56,
+    "9": 57,
+    "play": 64,
+    "pause": 65,
+    "stop": 66,
+    "record": 67,
+    "fastforward": 69,
+    "rewind": 71,
+    "sky": 241,
+}
+_APPLE_REMOTE = {
+    "up": "up",
+    "down": "down",
+    "left": "left",
+    "right": "right",
+    "select": "select",
+    "menu": "menu",
+    "home": "home",
+    "play": "play",
+    "pause": "pause",
+    "play_pause": "play_pause",
+    "next": "next",
+    "previous": "previous",
+    "skip_forward": "skip_forward",
+    "skip_backward": "skip_backward",
+    "stop": "stop",
+    "top_menu": "top_menu",
+}
+
+
+def send_sky_key(command):
+    host = _sky_host()
+    code = _SKY_KEYS.get(str(command or ""))
+    if not host or code is None:
+        return False
+    payload = bytearray([4, 1, 0, 0, 0, 0, 224 + (code // 16), code % 16])
+    client = None
+    try:
+        client = socket.create_connection((host, _SKY_REMOTE_PORT), timeout=3)
+    except Exception:
+        return False
+    client.settimeout(3)
+    try:
+        length = 12
+        deadline = time.time() + 4
+        while time.time() < deadline:
+            data = client.recv(1024)
+            if not data:
+                return False
+            if len(data) < 24:
+                client.sendall(data[:length])
+                length = 1
+                continue
+            client.sendall(payload)
+            payload[1] = 0
+            client.sendall(payload)
+            return True
+        return False
+    except Exception:
+        return False
+    finally:
+        if client:
+            client.close()
+
+
+def sky_playing():
+    state = str((_sky_soap("GetTransportInfo") or {}).get("CurrentTransportState") or "")
+    return state == "PLAYING"
+
+
+def _sky_fold(value):
+    text = str(value or "").lower().replace("’", "'").replace("‘", "'")
+    return re.sub(r"[^a-z0-9]+", "", text)
+
+
+def sky_channel_number(name):
+    wanted_raw = str(name or "").strip()
+    if wanted_raw.isdigit():
+        return wanted_raw
+    wanted = wanted_raw.lower()
+    folded = _sky_fold(wanted_raw)
+    if not wanted:
+        return ""
+    body = _sky_json("services") or {}
+    folded_hits = []
+    prefix_hits = []
+    for item in body.get("services") or []:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("t") or "").strip()
+        number = str(item.get("c") or "").strip()
+        if not number.isdigit():
+            continue
+        if title.lower() == wanted:
+            return number
+        title_fold = _sky_fold(title)
+        if folded and title_fold == folded:
+            folded_hits.append(number)
+        elif folded and len(folded) >= 6 and title_fold.startswith(folded):
+            prefix_hits.append(number)
+    if len(folded_hits) == 1:
+        return folded_hits[0]
+    if len(set(prefix_hits)) == 1:
+        return prefix_hits[0]
+    return ""
+
+
+def send_sky_channel(name):
+    number = sky_channel_number(name)
+    if not number:
+        return False
+    for index, digit in enumerate(number):
+        if index:
+            time.sleep(0.35)
+        if not send_sky_key(digit):
+            return False
+    return True
+
+
+def send_denon_button(button):
+    host = _host("denonavr")
+    if not host:
+        return False
+    if button == "VOLUME_UP":
+        command = b"MVUP\r"
+    elif button == "VOLUME_DOWN":
+        command = b"MVDOWN\r"
+    elif button == "MUTE":
+        lines = _denon_lines(((b"MU?\r", "MU"),))
+        command = b"MUOFF\r" if (lines.get("MU") or "") == "MUON" else b"MUON\r"
+    else:
+        return False
+    try:
+        sock = socket.create_connection((host, 23), timeout=2)
+    except Exception:
+        return False
+    try:
+        sock.sendall(command)
+        return True
+    except Exception:
+        return False
+    finally:
+        sock.close()
+
+
+def send_apple_key(command):
+    method = _APPLE_REMOTE.get(str(command or ""))
+    if not method:
+        return False
+    try:
+        import pyatv
+        from pyatv.const import Protocol
+    except Exception:
+        return False
+    entry = _entry("apple_tv", "Apple TV 4K") or {}
+    data = entry.get("data") or {}
+    host = str(data.get("address") or data.get("host") or "").strip()
+    stored = data.get("credentials") or {}
+    if not host or not isinstance(stored, dict):
+        return False
+
+    async def once():
+        loop = asyncio.get_running_loop()
+        found = await pyatv.scan(loop, hosts=[host], timeout=4)
+        if not found:
+            return False
+        conf = found[0]
+        by_value = {proto.value: proto for proto in Protocol}
+        for key, value in stored.items():
+            try:
+                proto = by_value.get(int(key))
+            except (TypeError, ValueError):
+                proto = None
+            if proto and value:
+                conf.set_credentials(proto, value)
+        atv = await pyatv.connect(conf, loop)
+        try:
+            action = getattr(atv.remote_control, method, None)
+            if action is None:
+                return False
+            await action()
+            return True
+        finally:
+            atv.close()
+
+    try:
+        return bool(asyncio.run(once()))
+    except Exception:
+        return False
