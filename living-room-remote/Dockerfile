@@ -3,13 +3,14 @@ FROM ${BUILD_FROM}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       jq \
+      curl \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY server.py direct_now.py index.html run.sh ./
+COPY server.py direct_now.py live_activity.py index.html run.sh ./
 COPY sky_app_icons ./sky_app_icons
 RUN chmod +x run.sh
 

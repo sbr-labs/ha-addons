@@ -36,7 +36,8 @@ The add-on serves the same API the page and the app already use:
 - `GET /api/controls?entity_id=`
 - `GET /api/artwork?id=` — activity or button artwork, served by this add-on
 - `GET /api/power` — power plan only
-- `POST /api/activity`, `/api/button`, `/api/control`, `/api/fallback`, `/api/screen`, `/api/power`, `/api/ir`, `/api/wake`
+- `GET /api/live-activity` — whether a Live Activity push token is registered
+- `POST /api/activity`, `/api/button`, `/api/control`, `/api/fallback`, `/api/screen`, `/api/power`, `/api/ir`, `/api/wake`, `/api/live-activity`
 
 While the remote is awake, commands go to the Remote 3. While it is asleep, activity buttons stay visible and disabled, volume can use the configured AVR through Home Assistant, lights use the configured Home Assistant entities, Screen uses the configured screen buttons, and cached learned Blu Ray Display, Info, or cursor commands can go through a configured dock.
 
@@ -54,6 +55,8 @@ Optional, used for fallback while the remote is asleep:
 - Unfolded Circle entity ids for Screen and Blu-ray IR
 
 Listen port defaults to `8793`.
+
+To update the Live Activity while the app is closed, place a private Apple push key and `apns.json` in the add-on data folder. Do not put that key in this repository or in the Configuration tab.
 
 The add-on uses host networking so the phone and the app can reach it on the Home Assistant LAN address.
 

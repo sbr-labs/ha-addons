@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
 import direct_now
+import live_activity
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("DATA_DIR") or "/data")
@@ -1700,6 +1701,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/now":
             self._send(200, now_payload())
             return
+        if path == "/api/live-activity":
+            self._send(200, live_activity.public_status())
+            return
         if path == "/api/power":
             self._send(200, power_plan())
             return
@@ -1784,6 +1788,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/wake":
             wake_remote()
             self._send(200, {"ok": True})
+            return
+        if path == "/api/live-activity":
+            result = live_activity.register_from_body(body)
+            if result.get("ok") and result.get("registered") and result.get("push_ready"):
+                try:
+                    live_activity.publish_now(now_payload(), force=True)
+                except Exception:
+                    log("live activity push failed")
+            self._send(200 if result.get("ok") else 400, result)
             return
         self._send(404, {"error": "not found"})
 
@@ -1875,6 +1888,8 @@ def main():
         _load_sky_host()
     log("sky box loaded" if _secrets.get("sky_host") else "sky box unavailable")
     log("home assistant token loaded" if _secrets["ha_token"] else "home assistant token unavailable")
+    log("live activity push ready" if live_activity.push_ready() else "live activity push credentials unavailable")
+    live_activity.start_watcher(now_payload)
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     advertise_mdns()
     log(f"listening on {PORT}")

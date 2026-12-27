@@ -4,6 +4,16 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.0.9] - 2026-12-27
+
+### Added
+- The add-on can update a Universal Remote 3 Live Activity while the app is
+  closed. The phone registers a Live Activity push token. When the channel,
+  programme, pause state, volume, or artwork name changes, the add-on sends
+  an ActivityKit push. Playback time is left to the phone, which already
+  advances it from the last snapshot. Apple push credentials stay in private
+  add-on data and are not stored in this repository.
+
 ## Living Room Remote [1.0.7] - 2026-12-26
 
 ### Added
