@@ -2082,6 +2082,13 @@ PS5_LABELS = {
     "ps": "PS",
     "ps hold": "PS",
     "menu": "OPTIONS",
+    "cross": "CROSS",
+    "circle": "CIRCLE",
+    "square": "SQUARE",
+    "triangle": "TRIANGLE",
+    "l1": "L1",
+    "r1": "R1",
+    "share": "SHARE",
 }
 BLURAY_IR = {
     "back": "RETURN",
@@ -2242,7 +2249,29 @@ def send_asleep_control(entity_id, control_id):
     return send_asleep_label(entity_id, name, label, control_id)
 
 
+PS5_DIRECT_BUTTONS = {
+    "CROSS", "CIRCLE", "SQUARE", "TRIANGLE",
+    "L1", "R1", "L2", "R2", "SHARE", "OPTIONS", "PS",
+    "UP", "DOWN", "LEFT", "RIGHT", "L3", "R3", "TOUCHPAD",
+}
+
+
+def send_playstation_control(entity_id, control_id):
+    button = str(control_id).split(":", 1)[-1].upper()
+    if button not in PS5_DIRECT_BUTTONS:
+        return {"ok": False, "error": "That PlayStation button is not allowed."}
+    entity_id = resolve_activity_id(entity_id)
+    name = activity_name_for_id(entity_id)
+    choice, base_name = activity_choice_for(entity_id, name)
+    if asleep_device(base_name or name, choice) != "playstation":
+        return {"ok": False, "error": "PlayStation buttons are only sent for the PlayStation activity."}
+    press = "long_press" if button == "PS" and str(control_id).endswith(":long") else "short_press"
+    return send_playstation_button(button, press)
+
+
 def send_activity_control(entity_id, control_id):
+    if str(control_id).startswith("ps5:"):
+        return send_playstation_control(entity_id, control_id)
     alive, _version = remote_alive()
     if not alive:
         return send_asleep_control(entity_id, control_id)
