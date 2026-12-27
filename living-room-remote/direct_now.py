@@ -282,8 +282,68 @@ def _current_event(sid):
                 if duration > 100_000:
                     duration /= 1000.0
             if start and duration > 0 and start <= now < start + duration:
-                return start, duration, str(event.get("t") or "").strip()
+                return start, duration, event
     return None
+
+
+def _programme_image(uuid):
+    uuid = str(uuid or "").strip()
+    if not uuid:
+        return ""
+    return f"https://images.metadata.sky.com/pd-image/{quote(uuid, safe='')}/16-9"
+
+
+def _channel_image(sid):
+    sid = str(sid or "").strip()
+    if not sid:
+        return ""
+    return f"https://d2n0069hmnqmmx.cloudfront.net/epgdata/1.0/newchanlogos/600/600/skychb{quote(sid, safe='')}.png"
+
+
+def _sky_app_image(app_title):
+    if not app_title:
+        return ""
+    apps = _sky_json("apps") or {}
+    items = apps.get("apps") if isinstance(apps, dict) else []
+    if not isinstance(items, list):
+        return ""
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("title") or "") != app_title and str(item.get("appId") or "") != app_title:
+            continue
+        icon = str(item.get("imgIcon") or "").strip()
+        if icon:
+            return icon
+        icons = item.get("icons") or []
+        if isinstance(icons, list):
+            for entry in icons:
+                if not isinstance(entry, dict):
+                    continue
+                tray = str(entry.get("APPTRAY") or "").strip()
+                if tray:
+                    return tray
+        return ""
+    return ""
+
+
+def _info_line(event):
+    if not isinstance(event, dict):
+        return ""
+    parts = []
+    title = str(event.get("t") or "").strip()
+    if title:
+        parts.append(title)
+    season = event.get("seasonnumber")
+    episode = event.get("episodenumber")
+    if season and episode:
+        parts.append(f"Series {season}, episode {episode}")
+    elif episode:
+        parts.append(f"Episode {episode}")
+    synopsis = str(event.get("sy") or "").strip()
+    if synopsis:
+        parts.append(synopsis)
+    return " · ".join(parts)
 
 
 def sky_now():
@@ -292,7 +352,7 @@ def sky_now():
         media = _sky_soap("GetMediaInfo")
         raw_state = str(transport.get("CurrentTransportState") or "")
         if raw_state in {"POWERED OFF", "STANDBY"}:
-            return {"title": "", "detail": "", "state": "off", "position": None, "duration": None, "source": "sky"}
+            return {"title": "", "detail": "", "state": "off", "position": None, "duration": None, "artwork_url": "", "source": "sky"}
         state = "playing" if raw_state == "PLAYING" else ("paused" if raw_state == "PAUSED_PLAYBACK" else raw_state.lower())
         uri = str(media.get("CurrentURI") or "")
         lower = uri.lower()
@@ -305,18 +365,21 @@ def sky_now():
             if not isinstance(record, dict):
                 record = details if isinstance(details, dict) else {}
             title = str(record.get("t") or record.get("title") or "").strip()
+            synopsis = str(record.get("sy") or record.get("d") or "").strip()
             try:
                 position = float(record.get("lp") or 0)
                 duration = float(record.get("schd") or 0)
             except (TypeError, ValueError):
                 position = None
                 duration = None
+            artwork = _programme_image(record.get("programmeuuid"))
             return {
                 "title": title or "Recording",
-                "detail": "Recording",
+                "detail": synopsis or "Recording",
                 "state": state or "playing",
                 "position": position,
                 "duration": duration if duration and duration > 0 else None,
+                "artwork_url": artwork,
                 "source": "sky",
             }
         if "xsi" in lower:
@@ -328,19 +391,25 @@ def sky_now():
                 except ValueError:
                     sid = match.group(1)
             channel = _sky_services().get(sid) or ""
-            event = _current_event(sid) if sid else None
-            programme = event[2] if event else ""
+            current = _current_event(sid) if sid else None
+            programme = ""
             position = None
             duration = None
-            if event:
-                start, duration, programme = event
+            detail = ""
+            artwork = _channel_image(sid)
+            if current:
+                start, duration, event = current
+                programme = str(event.get("t") or "").strip()
                 position = min(max(0.0, time.time() - start), duration)
+                detail = _info_line(event)
+                artwork = _programme_image(event.get("programmeuuid")) or artwork
             return {
                 "title": channel or programme or "Sky Q",
-                "detail": programme if programme and programme != channel else "",
+                "detail": detail if detail and detail != channel else programme,
                 "state": state or "playing",
                 "position": position,
                 "duration": duration,
+                "artwork_url": artwork,
                 "source": "sky",
             }
         if app:
@@ -350,6 +419,7 @@ def sky_now():
                 "state": state or "playing",
                 "position": None,
                 "duration": None,
+                "artwork_url": _sky_app_image(app),
                 "source": "sky",
             }
         return {
@@ -358,6 +428,7 @@ def sky_now():
             "state": state,
             "position": None,
             "duration": None,
+            "artwork_url": "",
             "source": "sky",
         }
     return _cached("sky_now", 2, load)
@@ -469,6 +540,7 @@ def heos_now():
             "detail": detail,
             "state": state,
             "station": str(item.get("station") or "").strip(),
+            "artwork_url": str(item.get("image_url") or "").strip(),
             "source": "heos",
         }
     return _cached("heos", 2, load)
@@ -510,7 +582,7 @@ def lg_now():
         host = str(data.get("host") or "").strip()
         secret = str(data.get("client_secret") or "").strip()
         if not host or not secret:
-            return {"app": "", "input": "", "power": "", "source": "lg"}
+            return {"app": "", "input": "", "power": "", "artwork_url": "", "source": "lg"}
         key = base64.b64encode(os.urandom(16)).decode()
         request = (
             f"GET / HTTP/1.1\r\nHost: {host}:3000\r\nUpgrade: websocket\r\n"
@@ -519,7 +591,7 @@ def lg_now():
         try:
             sock = socket.create_connection((host, 3000), timeout=4)
         except Exception:
-            return {"app": "", "input": "", "power": "", "source": "lg"}
+            return {"app": "", "input": "", "power": "", "artwork_url": "", "source": "lg"}
         sock.settimeout(4)
         try:
             sock.sendall(request)
@@ -538,18 +610,20 @@ def lg_now():
             power_body = json.loads(_ws_recv(sock) or "{}")
             power = str(((power_body.get("payload") or {}).get("state") or ""))
             label = app_id
+            artwork = ""
             if app_id.startswith("com.webos.app.hdmi"):
                 _ws_frames(sock, json.dumps({"type": "request", "id": "in", "uri": "ssap://tv/getExternalInputList"}))
                 inputs = json.loads(_ws_recv(sock) or "{}")
                 for item in ((inputs.get("payload") or {}).get("devices") or []):
                     if item.get("appId") == app_id:
                         label = str(item.get("label") or app_id)
+                        artwork = str(item.get("icon") or "")
                         break
         except Exception:
-            return {"app": "", "input": "", "power": "", "source": "lg"}
+            return {"app": "", "input": "", "power": "", "artwork_url": "", "source": "lg"}
         finally:
             sock.close()
-        return {"app": app_id, "input": label, "power": power, "source": "lg"}
+        return {"app": app_id, "input": label, "power": power, "artwork_url": artwork, "source": "lg"}
     return _cached("lg", 3, load)
 
 
@@ -641,10 +715,16 @@ def bluray_now():
             '<u:GetMediaInfo xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:GetMediaInfo>',
         )
         title = ""
+        artwork = ""
         if media is not None:
             meta = _xml_text(media, "CurrentURIMetaData")
             if "<dc:title>" in meta:
                 title = meta.split("<dc:title>", 1)[1].split("</dc:title>", 1)[0].strip()
+            for tag in ("upnp:albumArtURI", "albumArtURI"):
+                marker = f"<{tag}>"
+                if marker in meta:
+                    artwork = meta.split(marker, 1)[1].split("<", 1)[0].strip()
+                    break
         position = None
         duration = None
         info = _bluray_soap(
@@ -666,6 +746,7 @@ def bluray_now():
             "state": mapped,
             "position": position,
             "duration": duration if duration and duration > 0 else None,
+            "artwork_url": artwork,
             "source": "bluray",
             "reachable": transport is not None,
         }
@@ -681,7 +762,9 @@ def playstation_now():
             return {"title": "", "detail": "", "state": "", "power": "", "source": "playstation"}
         app = str(body.get("app") or body.get("title") or "").strip()
         power = str(body.get("power") or body.get("status") or "").strip()
-        return {"title": app, "detail": "", "state": power, "power": power, "source": "playstation"}
+        image = str(body.get("image_url") or "")
+        artwork = "http://127.0.0.1:8456/home_image" if image else ""
+        return {"title": app, "detail": "", "state": power, "power": power, "artwork_url": artwork, "source": "playstation"}
     return _cached("ps5", 2, load)
 
 
@@ -725,14 +808,29 @@ def apple_tv_now():
                 except Exception:
                     power = ""
                 state = str(playing.device_state).split(".")[-1].lower()
+                artwork_bytes = b""
+                artwork_type = ""
+                try:
+                    art = atv.metadata.artwork(width=512, height=512)
+                    if hasattr(art, "__await__"):
+                        art = await art
+                    if art and getattr(art, "bytes", None):
+                        artwork_bytes = art.bytes
+                        artwork_type = str(getattr(art, "mimetype", "") or "image/jpeg")
+                except Exception:
+                    artwork_bytes = b""
+                detail_bits = [str(playing.artist or "").strip(), str(playing.album or "").strip(), app_name.strip()]
+                detail = " · ".join(bit for bit in detail_bits if bit)
                 return {
                     "title": str(playing.title or "").strip(),
-                    "detail": str(playing.artist or "").strip(),
+                    "detail": detail,
                     "app": app_name.strip(),
                     "state": state,
                     "power": power,
                     "position": playing.position,
                     "duration": playing.total_time,
+                    "artwork_bytes": artwork_bytes,
+                    "artwork_type": artwork_type,
                     "source": "appletv",
                     "reachable": True,
                 }
@@ -778,6 +876,7 @@ def read_activity(activity, choice=""):
             "state": info.get("state") or "",
             "position": info.get("position"),
             "duration": info.get("duration"),
+            "artwork_url": info.get("artwork_url") or "",
             "source": "sky",
         }
     if device == "appletv":
@@ -796,6 +895,8 @@ def read_activity(activity, choice=""):
             "state": info.get("state") or "",
             "position": info.get("position"),
             "duration": info.get("duration"),
+            "artwork_bytes": info.get("artwork_bytes") or b"",
+            "artwork_type": info.get("artwork_type") or "",
             "source": "appletv",
         }
     if device == "playstation":
@@ -807,19 +908,22 @@ def read_activity(activity, choice=""):
             "state": info.get("state") or "",
             "position": None,
             "duration": None,
+            "artwork_url": info.get("artwork_url") or "",
             "source": "playstation",
         }
     if device == "heos":
         info = heos_now()
         playing = str(info.get("state") or "") in {"play", "pause"}
         title = info.get("title") or info.get("station") or ""
+        station = info.get("station") or ""
         return {
             "ok": True,
-            "title": title if playing else "",
+            "title": title if playing else (station or ""),
             "detail": (info.get("detail") or "") if playing else str(info.get("state") or ""),
             "state": info.get("state") or "",
             "position": None,
             "duration": None,
+            "artwork_url": info.get("artwork_url") or "",
             "source": "heos",
         }
     if device == "bluray":
@@ -831,6 +935,7 @@ def read_activity(activity, choice=""):
             "state": info.get("state") or "",
             "position": info.get("position"),
             "duration": info.get("duration"),
+            "artwork_url": info.get("artwork_url") or "",
             "source": "bluray",
         }
     if device == "lg":
@@ -842,6 +947,7 @@ def read_activity(activity, choice=""):
             "state": str(info.get("power") or "").lower(),
             "position": None,
             "duration": None,
+            "artwork_url": info.get("artwork_url") or "",
             "source": "lg",
         }
-    return {"ok": False, "title": "", "detail": "", "state": "", "position": None, "duration": None, "source": ""}
+    return {"ok": False, "title": "", "detail": "", "state": "", "position": None, "duration": None, "artwork_url": "", "source": ""}

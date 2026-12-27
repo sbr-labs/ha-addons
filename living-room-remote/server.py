@@ -7,6 +7,7 @@ remains the backup.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -521,7 +522,7 @@ def activity_choices(cache):
             "label": label,
             "entity_id": item.get("entity_id") or "",
             "icon": item.get("icon") or "",
-            "artwork": activity_artwork(name, item.get("icon") or ""),
+            "artwork": direct_choice_artwork(name, label),
         })
     items.sort(key=lambda item: 0 if item.get("name") == "Sky Q" else 1)
     return items
@@ -1500,6 +1501,48 @@ def activity_timeline(activity):
     return None
 
 
+_DIRECT_ART = {}
+
+
+def cache_direct_artwork(direct):
+    artwork_id = "direct-" + str(direct.get("source") or "media")
+    payload = direct.get("artwork_bytes") or b""
+    content_type = str(direct.get("artwork_type") or "")
+    url = str(direct.get("artwork_url") or "")
+    cache_key = url or (hashlib.sha256(payload).hexdigest() if payload else "")
+    cached = _DIRECT_ART.get(cache_key) if cache_key else ""
+    if cached and artwork_ready(cached):
+        return cached
+    if not payload and url:
+        status, body, fetched_type = http_bytes(url, timeout=6)
+        if status == 200 and body:
+            payload = body
+            content_type = fetched_type or content_type
+    if not payload:
+        return ""
+    if not content_type.startswith("image/"):
+        if payload[:8] == b"\x89PNG\r\n\x1a\n":
+            content_type = "image/png"
+        elif payload[:2] == b"\xff\xd8":
+            content_type = "image/jpeg"
+        else:
+            return ""
+    finger = hashlib.sha256(payload).hexdigest()[:16]
+    artwork_id = f"{artwork_id}-{finger}"
+    if not artwork_ready(artwork_id):
+        save_artwork(artwork_id, payload, content_type)
+    ready = artwork_id if artwork_ready(artwork_id) else ""
+    if ready and cache_key:
+        _DIRECT_ART[cache_key] = ready
+    return ready
+
+
+def direct_choice_artwork(activity, choice=""):
+    if not activity or activity == "Power Off":
+        return ""
+    return cache_direct_artwork(direct_now.read_activity(activity, choice))
+
+
 def now_playing_payload(activity):
     room_on = bool(activity and activity != "Power Off")
     denon = direct_now.denon_now()
@@ -1529,7 +1572,7 @@ def now_playing_payload(activity):
         position = direct.get("position")
         duration = direct.get("duration")
         kind = "sky" if direct.get("source") == "sky" and direct.get("title") else "activity"
-        artwork = current_artwork(cache, alive)
+        artwork = cache_direct_artwork(direct)
     return {
         "room_on": room_on,
         "kind": kind,
@@ -1550,12 +1593,13 @@ def now_payload():
     alive, _version = remote_alive()
     cache = read_json(CACHE, {})
     activity = shown_activity(cache, alive)
+    playing = now_playing_payload(activity)
     return {
         "ok": True,
         "remote_awake": alive,
         "activity": activity,
-        "artwork": current_artwork(cache, alive),
-        "now_playing": now_playing_payload(activity),
+        "artwork": playing.get("artwork") or "",
+        "now_playing": playing,
         "activities": [],
         "lights": [],
     }
@@ -1579,12 +1623,13 @@ def status_payload():
     learned_ready = bool((ir_cache.get("learned") or {}).get("DISPLAY"))
     if alive:
         prefetch_activity_controls(cache)
+    playing = now_playing_payload(shown_activity(cache, alive))
     return {
         "remote_awake": alive,
         "firmware": (version or {}).get("os"),
         "activity": shown_activity(cache, alive),
-        "artwork": current_artwork(cache, alive),
-        "now_playing": now_playing_payload(shown_activity(cache, alive)),
+        "artwork": playing.get("artwork") or "",
+        "now_playing": playing,
         "activities": activity_choices(cache),
         "pending": pending,
         "sub_dock": any_dock,
