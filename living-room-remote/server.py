@@ -17,11 +17,16 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import direct_control
 import direct_now
+import drivers
+import firetv_direct
 import live_activity
+import phone_auth
+import room_config
+import uc_firetv_integration
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("DATA_DIR") or "/data")
@@ -29,6 +34,144 @@ SEED = ROOT / "seed"
 CACHE = DATA / "cache.json"
 CONTROLS_CACHE = DATA / "controls-cache.json"
 IR_CACHE = DATA / "ir-cache.json"
+DIAG_LOG = DATA / "diag.json"
+_DIAG_MAX = 2000
+_DIAG_BATCH_MAX = 200
+_DIAG_RATE_WINDOW = 60.0
+_DIAG_RATE_MAX_REQS = 60
+_DIAG_RATE_MAX_EVENTS = 600
+_DIAG_SECRET_KEY_RE = __import__("re").compile(r"(token|secret|password|passwd|auth|api_?key|private_?key)", __import__("re").I)
+_DIAG_HEX_TOKEN_RE = __import__("re").compile(r"^[0-9a-fA-F]{32,}$")
+_diag_lock = threading.Lock()
+_diag_events = None
+_diag_rate = {}
+
+
+def _load_diag_unlocked():
+    global _diag_events
+    if _diag_events is not None:
+        return _diag_events
+    items = read_json(DIAG_LOG, [])
+    _diag_events = items[-_DIAG_MAX:] if isinstance(items, list) else []
+    return _diag_events
+
+
+def _diag_rate_allow(client_id, event_count, now=None):
+    now = time.monotonic() if now is None else float(now)
+    key = str(client_id or "local")[:64]
+    cutoff = now - _DIAG_RATE_WINDOW
+    bucket = _diag_rate.get(key)
+    if bucket is None:
+        bucket = []
+        _diag_rate[key] = bucket
+    bucket[:] = [(t, n) for (t, n) in bucket if t >= cutoff]
+    if len(bucket) >= _DIAG_RATE_MAX_REQS:
+        return False
+    if sum(n for (_, n) in bucket) + max(1, event_count) > _DIAG_RATE_MAX_EVENTS:
+        return False
+    bucket.append((now, max(1, event_count)))
+    if len(_diag_rate) > 64:
+        stale = [k for k, v in _diag_rate.items() if not v or v[-1][0] < cutoff]
+        for k in stale:
+            _diag_rate.pop(k, None)
+    return True
+
+
+def _clean_diag_event(item, fallback_ts):
+    if not isinstance(item, dict):
+        return None
+    raw_ts = str(item.get("ts") or "").strip()
+    ts = raw_ts[:32] if (len(raw_ts) >= 19 and raw_ts[4:5] == "-" and raw_ts.endswith("Z")) else fallback_ts
+    clean = {"ts": ts}
+    for k, v in list(item.items())[:16]:
+        key = str(k)[:32]
+        if key == "ts":
+            continue
+        if _DIAG_SECRET_KEY_RE.search(key) and key not in ("token_kind", "token_len"):
+            clean[key] = "[redacted]"
+            continue
+        if isinstance(v, (bool, int, float)) or v is None:
+            clean[key] = v
+        else:
+            sval = str(v)[:160]
+            if _DIAG_HEX_TOKEN_RE.match(sval.strip()):
+                clean[key] = "[redacted]"
+            else:
+                clean[key] = sval
+    return clean
+
+
+def record_diag(payload, client_id=""):
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "invalid payload"}
+    raw_events = payload.get("events")
+    if isinstance(raw_events, list):
+        items = [e for e in raw_events[:_DIAG_BATCH_MAX] if isinstance(e, dict)]
+        dropped = payload.get("dropped")
+        if isinstance(dropped, int) and dropped > 0:
+            items.append({"kind": "logger_dropped", "dropped": dropped})
+    else:
+        items = [payload]
+    if not items:
+        return {"ok": True, "accepted": 0, "count": len(_load_diag_unlocked())}
+    fallback_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    cleaned = [c for c in (_clean_diag_event(e, fallback_ts) for e in items) if c is not None]
+    with _diag_lock:
+        if not _diag_rate_allow(client_id, len(cleaned)):
+            return {"ok": False, "rate_limited": True, "error": "rate limited"}
+        events = _load_diag_unlocked()
+        events.extend(cleaned)
+        if len(events) > _DIAG_MAX:
+            del events[:-_DIAG_MAX]
+        write_json(DIAG_LOG, events)
+        return {"ok": True, "accepted": len(cleaned), "count": len(events)}
+
+
+def _parse_diag_since(since_raw):
+    s = str(since_raw or "").strip()
+    if not s:
+        return ""
+    m = __import__("re").fullmatch(r"(\d+)([smhd])", s.lower())
+    if m:
+        mult = {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - int(m.group(1)) * mult))
+    if s.isdigit():
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(s)))
+    return s
+
+
+def _is_diag_error(event):
+    if str(event.get("level") or "").lower() == "error":
+        return True
+    if event.get("ok") is False:
+        return True
+    if event.get("error"):
+        return True
+    status = event.get("status")
+    if isinstance(status, (int, float)) and status >= 400:
+        return True
+    kind = str(event.get("kind") or "").lower()
+    return kind.endswith("_error") or kind.endswith("_fail") or kind == "logger_dropped"
+
+
+def read_diag(limit=100, kind="", since="", errors=False):
+    try:
+        cap = max(1, min(int(limit), _DIAG_MAX))
+    except (TypeError, ValueError):
+        cap = 100
+    wanted = {k.strip().lower() for k in str(kind or "").split(",") if k.strip()}
+    since_iso = _parse_diag_since(since)
+    only_errors = str(errors or "").strip().lower() in ("1", "true", "yes") if not isinstance(errors, bool) else errors
+    with _diag_lock:
+        events = list(_load_diag_unlocked())
+    total = len(events)
+    if wanted:
+        events = [e for e in events if str(e.get("kind") or "").lower() in wanted]
+    if since_iso:
+        events = [e for e in events if str(e.get("ts") or "") >= since_iso]
+    if only_errors:
+        events = [e for e in events if _is_diag_error(e)]
+    return {"ok": True, "total": total, "count": len(events), "events": events[-cap:]}
 STATE = DATA / "pending.json"
 LAYOUT = DATA / "layout.json"
 ARTWORK = DATA / "artwork"
@@ -56,6 +199,118 @@ def configured_docks():
 
 
 DOCKS = configured_docks()
+
+_driver_registry = drivers.default_registry()
+_room_config_state = {"data_dir": None, "mtime": None, "config": None}
+
+
+def get_room_config(reload=False, persist=False):
+    cfg_file = room_config.config_path(DATA)
+    mtime = cfg_file.stat().st_mtime if cfg_file.exists() else None
+    if (
+        not reload
+        and _room_config_state["config"] is not None
+        and _room_config_state["data_dir"] == str(DATA)
+        and _room_config_state["mtime"] == mtime
+    ):
+        return _room_config_state["config"]
+    cfg = room_config.load_or_migrate(DATA, persist=persist)
+    new_mtime = cfg_file.stat().st_mtime if cfg_file.exists() else None
+    _room_config_state.update({"data_dir": str(DATA), "mtime": new_mtime, "config": cfg})
+    return cfg
+
+
+def save_room_config_payload(raw):
+    cfg = room_config.save_room_config(DATA, raw)
+    cfg_file = room_config.config_path(DATA)
+    mtime = cfg_file.stat().st_mtime if cfg_file.exists() else None
+    _room_config_state.update({"data_dir": str(DATA), "mtime": mtime, "config": cfg})
+    return room_config.public_room_config(cfg)
+
+
+def configured_docks_effective():
+    docks = list(DOCKS)
+    cfg = get_room_config()
+    for dev in room_config.get_devices_by_type(cfg, "dock_ir"):
+        host = str((dev.get("config") or {}).get("host") or "").strip()
+        if host and host not in docks:
+            docks.append(host)
+    return docks
+
+
+def remote3_host():
+    if REMOTE:
+        return REMOTE
+    r3 = (get_room_config().get("remote3") or {})
+    if r3.get("enabled") and r3.get("host"):
+        return str(r3["host"]).strip()
+    return ""
+
+
+def remote3_configured():
+    return bool(remote3_host())
+
+
+def driver_context():
+    return {
+        "ha_states": ha_states,
+        "ha_state": ha_state,
+        "ha_service": ha_service,
+        "denon_volume": denon_volume,
+        "send_dock_pronto": _send_dock_pronto,
+        "dock_alive": dock_alive,
+        "dock_ir": dock_ir,
+        "docks": configured_docks_effective(),
+        "data_dir": DATA,
+    }
+
+
+def configured_devices_status():
+    cfg = get_room_config()
+    ctx = driver_context()
+    out = []
+    for dev in cfg.get("devices") or []:
+        drv = _driver_registry.create(dev, context=ctx)
+        if drv:
+            st = drv.status()
+        else:
+            st = {
+                "ok": True,
+                "online": None,
+                "device_id": dev.get("id"),
+                "type": dev.get("type"),
+                "name": dev.get("name"),
+                "state": "configured",
+            }
+        out.append(st)
+    return out
+
+
+def send_device_command(device_id, command, params=None):
+    cfg = get_room_config()
+    dev = room_config.get_device(cfg, device_id)
+    if not dev:
+        return {"ok": False, "error": f"Unknown device: {device_id}"}
+    drv = _driver_registry.create(dev, context=driver_context())
+    if not drv:
+        return {"ok": False, "error": f"No driver registered for device type: {dev.get('type')}"}
+    return drv.send_command(command, params=params or {})
+
+
+def pair_driver_device(body):
+    cfg = get_room_config()
+    device_id = str(body.get("device_id") or "").strip()
+    driver_type = str(body.get("type") or "").strip().lower()
+    dev = room_config.get_device(cfg, device_id) if device_id else None
+    if not dev:
+        if not driver_type:
+            return {"ok": False, "error": "Provide device_id or driver type."}
+        dev = {"id": device_id or driver_type, "name": body.get("name") or driver_type, "type": driver_type, "config": dict(body.get("config") or {})}
+    drv = _driver_registry.create(dev, context=driver_context())
+    if not drv:
+        return {"ok": False, "error": f"No driver registered for type: {dev.get('type')}"}
+    return drv.pair(body)
+
 REMOTE_MAC = os.environ.get("REMOTE_MAC") or ""
 UB820_REMOTE = os.environ.get("UB820_REMOTE") or ""
 PANASONIC3_REMOTE = os.environ.get("PANASONIC3_REMOTE") or ""
@@ -178,6 +433,7 @@ DOCK_IR = SAFE_IR | {
     "NETFLIX",
     "PAUSE",
     "PLAY",
+    "POWER_ON",
     "PREVIOUS",
     "REVERSE",
     "STOP",
@@ -470,12 +726,13 @@ _dock_cache = {}
 
 
 def remote_alive():
-    if not REMOTE:
+    host = remote3_host()
+    if not host:
         return False, {}
     now = time.time()
     if now - _alive_cache["at"] < 10:
         return _alive_cache["alive"], _alive_cache["version"]
-    status, body = http_json("GET", f"http://{REMOTE}/api/pub/version", timeout=0.4)
+    status, body = http_json("GET", f"http://{host}/api/pub/version", timeout=0.4)
     alive = status == 200
     version = body if isinstance(body, dict) else {}
     _alive_cache.update({"at": now, "alive": alive, "version": version})
@@ -915,7 +1172,18 @@ def shown_activity_id(cache, alive):
         for item in cache.get("activities") or []:
             if str(item.get("state") or "").upper() in ("ON", "RUNNING"):
                 return item.get("entity_id") or ""
+    pending = read_json(STATE, {}) or {}
+    retained = _retained_activity(pending)
+    if retained:
+        match = _pending_activity_item(cache, pending)
+        if match:
+            return match.get("entity_id") or ""
     name = shown_activity(cache, alive)
+    memory = read_json(REMOTE_ACTIVITY, {}) or {}
+    if name and memory.get("activity"):
+        previous = _pending_activity_item(cache, memory)
+        if previous and previous.get("name") == name:
+            return previous.get("entity_id") or ""
     match = find_activity(cache, name) if name else None
     return (match or {}).get("entity_id") or ""
 
@@ -961,6 +1229,8 @@ def apple_tv_playing_payload(activity):
 
 
 _DIRECT_ART = {}
+_RECORDING_ART_FAILED = {}
+_RECORDING_ART_LOCK = threading.Lock()
 
 
 def cache_direct_artwork(direct):
@@ -996,6 +1266,91 @@ def cache_direct_artwork(direct):
     return ready
 
 
+def cache_recording_artwork(direct):
+    """Use programme artwork, then the channel logo, without repeated failed downloads."""
+    recording_id = str(direct.get("recording_id") or "")
+    now = time.monotonic()
+    with _RECORDING_ART_LOCK:
+        for url in (direct.get("artwork_url"), direct.get("fallback_artwork_url")):
+            if not url:
+                continue
+            key = (recording_id, url)
+            failed = _RECORDING_ART_FAILED.get(key)
+            if failed is not None and now - failed < 300:
+                continue
+            candidate = dict(direct)
+            candidate["artwork_url"] = url
+            artwork = cache_direct_artwork(candidate)
+            if artwork:
+                _RECORDING_ART_FAILED.pop(key, None)
+                return artwork
+            if len(_RECORDING_ART_FAILED) >= 200:
+                _RECORDING_ART_FAILED.clear()
+            _RECORDING_ART_FAILED[key] = time.monotonic()
+    return ""
+
+
+_SKY_ART = {}
+_SKY_ART_LOCK = threading.Lock()
+
+
+def sky_artwork_for_now(direct):
+    """Cache Sky artwork and load new images without holding up now-playing."""
+    urls = []
+    for url in [direct.get("artwork_url"), *(direct.get("artwork_alternatives") or []), direct.get("fallback_artwork_url")]:
+        if url and url not in urls:
+            urls.append(url)
+    if not urls:
+        return cache_direct_artwork(direct)
+    key = tuple(urls)
+    now = time.monotonic()
+
+    def load(done):
+        result = ""
+        try:
+            for url in urls:
+                candidate = dict(direct)
+                candidate["artwork_url"] = url
+                result = cache_direct_artwork(candidate)
+                if result:
+                    break
+        except Exception:
+            result = ""
+        finally:
+            with _SKY_ART_LOCK:
+                _SKY_ART[key] = {"artwork": result, "at": time.monotonic(), "done": done}
+            done.set()
+
+    with _SKY_ART_LOCK:
+        entry = _SKY_ART.get(key)
+        if entry:
+            if not entry["done"].is_set():
+                done = entry["done"]
+            else:
+                artwork = entry["artwork"]
+                valid = bool(artwork and artwork_ready(artwork))
+                if valid:
+                    return artwork
+                if not artwork and now - entry["at"] < 300:
+                    return ""
+                entry = None
+        if not entry:
+            if len(_SKY_ART) >= 200:
+                for old_key in list(_SKY_ART):
+                    if _SKY_ART[old_key]["done"].is_set():
+                        _SKY_ART.pop(old_key, None)
+                        if len(_SKY_ART) < 150:
+                            break
+            done = threading.Event()
+            _SKY_ART[key] = {"artwork": "", "at": now, "done": done}
+            threading.Thread(target=load, args=(done,), name="sky-artwork", daemon=True).start()
+    # Give a fast image download a brief chance to arrive with the new programme.
+    done.wait(timeout=0.15)
+    with _SKY_ART_LOCK:
+        entry = _SKY_ART.get(key) or {}
+        return entry.get("artwork") or ""
+
+
 def direct_choice_artwork(activity, choice=""):
     if not activity or activity == "Power Off":
         return ""
@@ -1004,24 +1359,34 @@ def direct_choice_artwork(activity, choice=""):
 
 def now_playing_payload(activity, activity_id=""):
     room_on = bool(activity and activity != "Power Off")
-    denon_direct = direct_now.denon_now() or {}
+    denon_direct = direct_now.denon_for_now() or {}
     volume = denon_direct.get("volume")
-    muted = bool(denon_direct.get("muted"))
-    if volume is None:
-        denon = ha_record(DENON_PLAYER) or {}
-        denon_attrs = denon.get("attributes") or {}
-        volume = volume_percent(denon_attrs.get("volume_level"))
-        muted = bool(denon_attrs.get("is_volume_muted"))
-    volume_label = ""
-    if volume is not None and muted:
-        volume_label = f"Volume {volume:g}%, muted"
+    muted = denon_direct.get("muted")
+    if volume is None or not isinstance(muted, bool):
+        # Do not substitute cached Home Assistant values for a failed direct read.
+        volume = None
+        muted = None
+        volume_label = "Volume unknown"
     elif muted:
-        volume_label = "Muted"
-    elif volume is not None:
+        volume_label = f"Volume {volume:g}%, muted"
+    else:
         volume_label = f"Volume {volume:g}%"
     if room_on:
         try:
-            direct = direct_now.read_activity(activity) or {}
+            choice = activity_choice_label(read_json(CACHE, {}), activity_id, activity or "") if activity_id else ""
+            hint = ""
+            try:
+                cfg = get_room_config()
+                # Legacy-migrated configs carry the old guessed device types
+                # (LG TV apps guessed as Sky), so only trust saved mappings
+                # from configs that were not migrated from the legacy setup.
+                if cfg.get("activities") and not str(cfg.get("migrated_from") or "").startswith("legacy"):
+                    hint = room_config.resolve_activity_device_type(
+                        cfg, name=activity or "", choice=choice or "", entity_id=activity_id or ""
+                    )
+            except Exception:
+                hint = ""
+            direct = direct_now.read_activity(activity, choice, hint) or {}
         except Exception:
             direct = {}
         if direct.get("ok") or direct.get("title") or direct.get("artwork_url") or direct.get("artwork_bytes"):
@@ -1039,15 +1404,21 @@ def now_playing_payload(activity, activity_id=""):
                 kind = "music"
             else:
                 kind = "activity"
-            artwork = cache_direct_artwork(direct) or activity_icon_artwork(activity)
-            can_seek = False
+            if direct.get("source") == "sky" and (direct.get("sky_live") or direct.get("media_type") == "recording"):
+                artwork = sky_artwork_for_now(direct)
+            elif direct.get("media_type") == "recording":
+                artwork = cache_recording_artwork(direct)
+            else:
+                artwork = cache_direct_artwork(direct)
+            artwork = artwork or activity_icon_artwork(activity)
+            can_seek = bool(source == "appletv" and position is not None and duration and duration > 0)
             if source != "sky":
                 player = activity_player(activity)
                 if player:
                     seek_info = ha_seek_info(player)
-                    can_seek = bool(seek_info.get("seek"))
+                    can_seek = can_seek or bool(seek_info.get("seek"))
                     if duration is None and seek_info.get("duration"):
-                        seek_info = live_seek_position(seek_info, activity_id or activity)
+                        seek_info = live_seek_position(seek_info, f"{activity_id or activity}:{title}")
                         position = seek_info.get("position")
                         duration = seek_info.get("duration")
                         media_state = media_state or seek_info.get("state") or ""
@@ -1064,16 +1435,12 @@ def now_playing_payload(activity, activity_id=""):
                 "position": position,
                 "duration": duration,
                 "media_state": media_state,
+                **{key: direct[key] for key in (
+                    "media_type", "channel", "episode", "synopsis", "recording_id", "position_estimated"
+                ) if key in direct},
             }
     denon = ha_record(DENON_PLAYER) or {}
     denon_attrs = denon.get("attributes") or {}
-    volume_label = ""
-    if volume is not None and muted:
-        volume_label = f"Volume {volume:g}%, muted"
-    elif muted:
-        volume_label = "Muted"
-    elif volume is not None:
-        volume_label = f"Volume {volume:g}%"
     title = ""
     detail = ""
     kind = "off"
@@ -1178,12 +1545,12 @@ def now_playing_payload(activity, activity_id=""):
     if not artwork and room_on:
         artwork = activity_icon_artwork(activity)
     seek = {"seek": False, "position": None, "duration": None, "state": ""}
-    if room_on:
+    if room_on and "sky" not in f"{activity or ''} {activity_id or ''}".lower():
         player = activity_player(activity)
         if player:
             seek = ha_seek_info(player)
             seek.pop("player", None)
-            seek = live_seek_position(seek, activity_id or activity)
+            seek = live_seek_position(seek, f"{activity_id or activity}:{title}")
         else:
             match_id = activity_id
             if not match_id:
@@ -1285,6 +1652,9 @@ def remote_seek_info(entity_id):
 
 
 def seek_payload(activity_name, activity_id=""):
+    lower_act = f"{activity_name or ''} {activity_id or ''}".lower()
+    if "sky" in lower_act:
+        return {"seek": False, "position": None, "duration": None, "state": ""}
     player = activity_player(activity_name)
     info = ha_seek_info(player) if player else {"seek": False, "position": None, "duration": None, "state": ""}
     alive, _version = remote_alive()
@@ -1363,6 +1733,10 @@ def send_seek(position, activity_id="", activity_name=""):
     duration = info.get("duration")
     if duration is not None and target > duration:
         target = duration
+    choice, base_name = activity_choice_for(activity_id, activity_name)
+    if asleep_device(base_name or activity_name, choice) == "appletv" or (activity_id and activity_plays_on_apple_tv(activity_id)):
+        if direct_now.send_apple_seek(target):
+            return {"ok": True, "position": target, "path": "appletv"}
     if alive and activity_id:
         remote_entity = remote_activity_media_entity(activity_id)
         if remote_entity:
@@ -1417,6 +1791,8 @@ def write_json(path, payload):
 
 def refresh_cache():
     alive, version = remote_alive()
+    if not alive:
+        _mark_remote_activity_disconnected()
     if not alive or not _secrets["remote_key"]:
         return False
     status, activities = http_json("GET", f"http://{REMOTE}/api/activities?limit=100", headers=remote_headers())
@@ -1438,18 +1814,38 @@ def refresh_cache():
             "icon": icon,
         }
         cached["activities"].append(item)
-    write_json(CACHE, cached)
+    with _activity_sync_lock:
+        if not cached["activities"] and (read_json(CACHE, {}) or {}).get("activities"):
+            # A booting remote can briefly return no activities.
+            return False
+        write_json(CACHE, cached)
+        _observe_remote_activities(cached)
     return True
 
 
 def activity_choices(cache):
     items = []
     seen = {}
-    source = cache.get("activities") or [{"name": name, "entity_id": ""} for name in ACTIVITIES]
+    cached_list = cache.get("activities") or []
+    cfg_acts = get_room_config().get("activities") or []
+    if cached_list:
+        source = cached_list
+    elif cfg_acts:
+        source = [
+            {
+                "name": a.get("name") or "",
+                "choice": a.get("choice") or a.get("name") or "",
+                "entity_id": a.get("entity_id") or a.get("id") or "",
+                "icon": a.get("icon") or "",
+            }
+            for a in cfg_acts
+        ]
+    else:
+        source = []
     for item in source:
         name = item.get("name") or ""
         seen[name] = seen.get(name, 0) + 1
-        label = name if seen[name] == 1 else f"{name} {seen[name]}"
+        label = item.get("choice") or (name if seen[name] == 1 else f"{name} {seen[name]}")
         items.append({
             "name": label,
             "label": label,
@@ -1473,6 +1869,9 @@ def find_activity(cache, name):
     for item in cache.get("activities") or []:
         if item.get("name") == name:
             return item
+    act = room_config.find_activity_config(get_room_config(), name=name or "", choice=name or "")
+    if act:
+        return {"name": act.get("name") or "", "entity_id": act.get("entity_id") or act.get("id") or "", "icon": act.get("icon") or ""}
     return None
 
 
@@ -1489,28 +1888,367 @@ def wake_remote():
         sock.close()
 
 
-def try_sync():
-    pending = read_json(STATE, {})
-    name = pending.get("activity")
+_remote_sync = {"last_alive": None, "last_refresh": 0.0}
+
+
+def _remote_running_activity(cache):
+    for item in cache.get("activities") or []:
+        if str(item.get("state") or "").upper() in ("ON", "RUNNING"):
+            return item
+    return None
+
+
+def _send_remote_activity_off(activity_item):
+    if not isinstance(activity_item, dict):
+        return False
+    entity_id = activity_item.get("entity_id") or ""
+    name = activity_item.get("name") or ""
+    if not entity_id or name == "PlayStation 5":
+        return False
+    for cmd_id in ("activity.off", "off"):
+        status, _body = http_json(
+            "PUT",
+            f"http://{REMOTE}/api/entities/{quote(entity_id, safe='')}/command",
+            {"cmd_id": cmd_id},
+            headers=remote_headers(),
+            timeout=10,
+        )
+        if status in (200, 204):
+            return True
+    return False
+
+
+def _update_ha_activity_select(value):
+    if not LIVING_ROOM_SELECT or not value:
+        return False
+    domain = LIVING_ROOM_SELECT.split(".", 1)[0] if "." in LIVING_ROOM_SELECT else "input_select"
+    if domain not in ("input_select", "select"):
+        return False
+    return ha_service(domain, "select_option", LIVING_ROOM_SELECT, {"option": value})
+
+
+REMOTE_ACTIVITY = DATA / "remote-activity.json"
+_activity_sync_lock = threading.RLock()
+_activity_sync_runtime = {
+    "online_since": None,
+    "next": 0.0,
+    "attempts": 0,
+    "ready": 0,
+    "key": None,
+    "unsupported": None,
+    "unsupported_count": 0,
+}
+_ACTIVITY_SYNC_SETTLE = 10.0
+
+
+def _retained_activity(pending):
+    name = (pending or {}).get("activity")
+    return name if name and name != "Power Off" else None
+
+
+def _pending_activity_item(cache, pending):
+    entity_id = (pending or {}).get("entity_id")
+    if entity_id:
+        for item in cache.get("activities") or []:
+            if item.get("entity_id") == entity_id:
+                return item
+    name = (pending or {}).get("activity")
     if not name:
+        return None
+    exact = find_activity(cache, name)
+    if exact:
+        return exact
+    for item in cache.get("activities") or []:
+        if activity_choice_label(cache, item.get("entity_id") or "", item.get("name") or "") == name:
+            return item
+    return None
+
+
+def _reset_activity_sync_runtime():
+    _activity_sync_runtime.update(online_since=None, next=0.0, attempts=0, ready=0, key=None)
+
+
+def _mark_remote_activity_disconnected():
+    with _activity_sync_lock:
+        memory = read_json(REMOTE_ACTIVITY, {}) or {}
+        if memory.get("activity") and not memory.get("disconnected"):
+            memory["disconnected"] = True
+            write_json(REMOTE_ACTIVITY, memory)
+        _reset_activity_sync_runtime()
+
+
+def _observe_remote_activities(cache):
+    """Remember remote activity across sleep or reboot; only a continuous online OFF clears it."""
+    with _activity_sync_lock:
+        memory = read_json(REMOTE_ACTIVITY, {}) or {}
+        running = _remote_running_activity(cache)
+        if running:
+            entity_id = running.get("entity_id") or ""
+            label = activity_choice_label(cache, entity_id, running.get("name") or "")
+            current = {"activity": label, "entity_id": entity_id, "disconnected": False}
+        else:
+            previous = next((item for item in cache.get("activities") or []
+                             if item.get("entity_id") == memory.get("entity_id")), None)
+            if memory.get("activity") and previous is not None and str(previous.get("state") or "").upper() in ("UNAVAILABLE", "UNKNOWN", ""):
+                # The remote is still loading its activities.
+                return
+            if memory.get("disconnected") and memory.get("activity"):
+                pending = read_json(STATE, {}) or {}
+                if not pending.get("activity"):
+                    write_json(STATE, {
+                        "activity": memory["activity"],
+                        "entity_id": memory.get("entity_id") or "",
+                        "sync": "waiting",
+                        "saved": time.time(),
+                        "retained": True,
+                    })
+                    log("remote reconnected without an activity; keeping previous activity")
+            current = {}
+        if current != memory:
+            write_json(REMOTE_ACTIVITY, current)
+
+
+def sync_remote_cache_if_needed(alive):
+    now = time.time()
+    prev = _remote_sync["last_alive"]
+    _remote_sync["last_alive"] = bool(alive)
+    if not alive:
+        _mark_remote_activity_disconnected()
+        return
+    reconnected = prev is False
+    if reconnected or (now - _remote_sync["last_refresh"] >= 4.0):
+        _remote_sync["last_refresh"] = now
+        refresh_cache()
+        try_sync()
+
+
+def try_sync():
+    with _activity_sync_lock:
+        pending = read_json(STATE, {}) or {}
+        name = pending.get("activity")
+        if not name:
+            return pending
+        alive, version = remote_alive()
+        if not alive:
+            _mark_remote_activity_disconnected()
+            if pending.get("sync") != "waiting":
+                pending["sync"] = "waiting"
+                write_json(STATE, pending)
+            return pending
+        cache = read_json(CACHE, {}) or {}
+        running = _remote_running_activity(cache)
+        running_name = (running or {}).get("name") or ""
+        if name == "Power Off":
+            if not running:
+                loading = any(str(item.get("state") or "").upper() in ("UNAVAILABLE", "UNKNOWN", "")
+                              for item in cache.get("activities") or [])
+                if loading:
+                    return pending
+                write_json(STATE, {})
+                return {}
+            if running_name != "PlayStation 5" and _send_remote_activity_off(running):
+                refresh_cache()
+                write_json(STATE, {})
+                return {}
+        elif running:
+            # The remote now has an activity: either the same one or a new choice made on the remote.
+            write_json(STATE, {})
+            _reset_activity_sync_runtime()
+            log("activity sync: remote activity is now active")
+            return {}
+
+        firmware = str((version or {}).get("os") or "")
+        if _state_sync_unsupported(version, firmware):
+            status = "blocked"
+            reason = "This Remote 3 firmware cannot mark an activity on without running its start sequence. The app keeps the activity on."
+        else:
+            status = "waiting"
+            reason = "Waiting for Remote 3 and its integrations to be ready. The app keeps the activity on."
+        if pending.get("sync") != status or pending.get("reason") != reason or pending.get("firmware") != firmware:
+            pending.update(sync=status, reason=reason, firmware=firmware)
+            write_json(STATE, pending)
         return pending
+
+
+def _state_sync_unsupported(version, firmware):
+    api = str((version or {}).get("api") or "")
+    if api:
+        try:
+            parts = tuple(int(part) for part in api.split(".")[:3])
+            if parts < (0, 48, 3):
+                return True
+        except ValueError:
+            pass
+    unsupported = _activity_sync_runtime.get("unsupported")
+    return unsupported is not None and unsupported == firmware
+
+
+def _activity_sync_backoff(now):
+    rt = _activity_sync_runtime
+    rt["attempts"] += 1
+    rt["next"] = now + min(60.0, 5.0 * (2 ** min(rt["attempts"] - 1, 4)))
+
+
+def _remote_activity_ready(activity):
+    entity_id = activity.get("entity_id") or ""
+    status, detail = http_json(
+        "GET", f"http://{REMOTE}/api/activities/{quote(entity_id, safe='')}",
+        headers=remote_headers(), timeout=3,
+    )
+    if status != 200 or not isinstance(detail, dict):
+        return False
+    state = str((detail.get("attributes") or {}).get("state") or detail.get("state") or "").upper()
+    if state in ("UNAVAILABLE", "UNKNOWN", "STARTING", "STOPPING"):
+        return False
+
+    targets = []
+    sequences = (detail.get("options") or {}).get("sequences") or {}
+    for step in sequences.get("on") or []:
+        if not isinstance(step, dict):
+            continue
+        command = step.get("command") if isinstance(step.get("command"), dict) else step
+        target = command.get("entity_id")
+        if target and target not in targets:
+            targets.append(target)
+
+    status, integrations = http_json(
+        "GET", f"http://{REMOTE}/api/intg", headers=remote_headers(), timeout=3,
+    )
+    if status != 200 or not isinstance(integrations, list):
+        return False
+    integration_states = {
+        item.get("integration_id"): str(item.get("state") or "").upper()
+        for item in integrations if isinstance(item, dict)
+    }
+    for target in targets:
+        integration = ".".join(str(target).split(".")[:2])
+        if integration in integration_states and integration_states[integration] != "ACTIVE":
+            return False
+        status, entity = http_json(
+            "GET", f"http://{REMOTE}/api/entities/{quote(str(target), safe='')}",
+            headers=remote_headers(), timeout=3,
+        )
+        if status != 200 or not isinstance(entity, dict):
+            return False
+        entity_state = str((entity.get("attributes") or {}).get("state") or "").upper()
+        if not entity_state and entity.get("entity_type") in ("button", "macro"):
+            continue
+        if entity_state in ("UNAVAILABLE", "UNKNOWN", ""):
+            return False
+    return True
+
+
+def activity_sync_step():
+    """Mark the retained activity on the remote without running its device sequence."""
+    rt = _activity_sync_runtime
+    pending = read_json(STATE, {}) or {}
+    if not _retained_activity(pending):
+        return
     alive, version = remote_alive()
     if not alive:
-        pending["sync"] = "waiting"
-        write_json(STATE, pending)
-        return pending
+        _mark_remote_activity_disconnected()
+        return
+    now = time.monotonic()
     firmware = str((version or {}).get("os") or "")
-    pending["firmware"] = firmware
-    pending["sync"] = "blocked"
-    pending["reason"] = (
-        "Firmware " + (firmware or "unknown") + " cannot mark an activity on without running its sequence. "
-        "The page did not start the activity again. Button maps, the handset page, and activity state stay unsynced."
-    )
-    write_json(STATE, pending)
-    return pending
+    key = (pending.get("activity"), pending.get("saved"))
+    if rt.get("pending_key") != key:
+        rt["pending_key"] = key
+        rt["unsupported_count"] = 0
+    if rt["key"] != key:
+        _reset_activity_sync_runtime()
+        rt["key"] = key
+    if rt["online_since"] is None:
+        rt["online_since"] = now
+        return
+    if now - rt["online_since"] < _ACTIVITY_SYNC_SETTLE or now < rt["next"]:
+        return
+    if _state_sync_unsupported(version, firmware):
+        try_sync()
+        return
+
+    if not refresh_cache():
+        _activity_sync_backoff(now)
+        return
+    cache = read_json(CACHE, {}) or {}
+    if _remote_running_activity(cache):
+        try_sync()
+        return
+    activity = _pending_activity_item(cache, pending)
+    if not activity or not _remote_activity_ready(activity):
+        rt["ready"] = 0
+        _activity_sync_backoff(now)
+        return
+    rt["ready"] += 1
+    if rt["ready"] < 2:
+        rt["next"] = now + 3.0
+        return
+
+    # Recheck immediately before changing only the remote's recorded activity state.
+    if not refresh_cache():
+        _activity_sync_backoff(now)
+        return
+    with _activity_sync_lock:
+        current = read_json(STATE, {}) or {}
+        if (current.get("activity"), current.get("saved")) != key:
+            return
+        if _remote_running_activity(read_json(CACHE, {}) or {}):
+            try_sync()
+            return
+        entity_id = activity.get("entity_id") or ""
+        status, _body = http_json(
+            "PUT", f"http://{REMOTE}/api/entities/{quote(entity_id, safe='')}/state",
+            {"state": "ON"}, headers=remote_headers(), timeout=5,
+        )
+        if status in (403, 404, 405, 422):
+            # A booting remote may temporarily report an unknown activity.
+            rt["unsupported_count"] += 1
+            if rt["unsupported_count"] >= 3:
+                rt["unsupported"] = firmware
+                log(f"activity sync: remote cannot set activity state without running it ({status}); keeping app activity")
+                try_sync()
+                return
+            log(f"activity sync: state correction returned {status}; retrying later")
+            rt["ready"] = 0
+            _activity_sync_backoff(now)
+            return
+        if status in (200, 204):
+            log("activity sync: marked retained activity on remote without running its sequence")
+        else:
+            log(f"activity sync: remote not ready ({status}); retrying later")
+        rt["ready"] = 0
+        _activity_sync_backoff(now)
+
+    if refresh_cache():
+        try_sync()
+
+
+def start_activity_sync_worker():
+    if not remote3_configured():
+        log("standalone mode: Remote 3 not configured, skipping activity sync worker")
+        return
+    def run():
+        while True:
+            try:
+                alive, _version = remote_alive()
+                if not alive:
+                    sync_remote_cache_if_needed(False)
+                else:
+                    if _remote_sync["last_alive"] is not True or not (read_json(STATE, {}) or {}).get("activity"):
+                        sync_remote_cache_if_needed(True)
+                    else:
+                        try_sync()
+                    activity_sync_step()
+            except Exception:
+                log("activity sync check failed")
+            time.sleep(3.0)
+
+    threading.Thread(target=run, name="activity-sync", daemon=True).start()
 
 
 def start_steps_for(name, choice=""):
+    act = room_config.find_activity_config(get_room_config(), name=name or "", choice=choice or "")
+    if act and act.get("start_steps"):
+        return act["start_steps"]
     if not FALLBACK_START:
         load_fallback_start()
     for key in (choice, name):
@@ -1526,6 +2264,10 @@ def run_saved_start(name, choice=""):
     steps = start_steps_for(name, choice)
     results = []
     for step in steps:
+        if isinstance(step, dict) and step.get("device_id") and step.get("command"):
+            res = send_device_command(step["device_id"], step["command"], step.get("params") or {})
+            results.append(bool(res.get("ok")))
+            continue
         if not isinstance(step, (list, tuple)) or len(step) < 2:
             results.append(False)
             continue
@@ -1539,7 +2281,18 @@ def run_saved_start(name, choice=""):
     if name == "PlayStation 5":
         blocked.append("PlayStation start uses the saved steps. This page does not turn the PlayStation off.")
     if name == "Amazon Stick":
-        blocked.append("Amazon Stick is off. The saved start steps can set the television and receiver. Stick buttons still cannot be sent while the stick is off.")
+        denon_8k_ok = direct_control.denon_input("8k")
+        if not denon_8k_ok and DENON_PLAYER:
+            denon_8k_ok = ha_service("media_player", "select_source", DENON_PLAYER, {"source": "Mac Pro"})
+        results.append(bool(denon_8k_ok))
+        avs3_res = send_avs3_ir("HDMI_3")
+        results.append(bool(avs3_res.get("ok")))
+        ft_status = firetv_direct.status()
+        if ft_status.get("configured"):
+            wake_res = firetv_direct.send_key("power_on")
+            results.append(bool(wake_res.get("ok")))
+        if not ft_status.get("paired") and not ft_status.get("adb_key_ready"):
+            blocked.append("Amazon Stick is not paired with the add-on yet. Pair it to send Stick buttons directly.")
     return {
         "ok": any(results) if results else False,
         "path": "saved-start",
@@ -1579,6 +2332,10 @@ def start_activity(name, entity_id=None):
                 headers=remote_headers(),
                 timeout=20,
             )
+        if status in (200, 204):
+            with _activity_sync_lock:
+                write_json(STATE, {})
+                _reset_activity_sync_runtime()
         refresh_cache()
         return {"ok": status in (200, 204), "path": "remote", "status": status}
     if entity_id and not name:
@@ -1586,7 +2343,17 @@ def start_activity(name, entity_id=None):
         match = next((item for item in cache.get("activities") or [] if item.get("entity_id") == entity_id), None)
         name = None if not match else match.get("name")
     choice, base_name = activity_choice_for(entity_id, name)
-    write_json(STATE, {"activity": choice or name, "sync": "waiting", "saved": time.time()})
+    chosen = choice or name
+    sync_state = "waiting" if remote3_configured() else "standalone"
+    with _activity_sync_lock:
+        write_json(STATE, {
+            "activity": chosen,
+            "entity_id": entity_id or "",
+            "sync": sync_state,
+            "saved": time.time(),
+        })
+        _reset_activity_sync_runtime()
+    _update_ha_activity_select(chosen)
     return run_saved_start(base_name or name, choice)
 
 
@@ -1632,37 +2399,59 @@ def denon_volume(button):
         return {"ok": ha_service("media_player", "volume_up", DENON_PLAYER), "path": "denon"}
     if button == "VOLUME_DOWN":
         return {"ok": ha_service("media_player", "volume_down", DENON_PLAYER), "path": "denon"}
-    muted = False
-    status, raw = http_json("GET", f"{_secrets['ha_url']}/api/states/{DENON_PLAYER}", headers=ha_headers())
-    if status == 200 and isinstance(raw, dict):
-        muted = bool((raw.get("attributes") or {}).get("is_volume_muted"))
+    muted = (before or {}).get("muted")
+    if not isinstance(muted, bool):
+        return {"ok": False, "error": "The receiver's mute state is unknown"}
     return {"ok": ha_service("media_player", "volume_mute", DENON_PLAYER, {"is_volume_muted": not muted}), "path": "denon"}
+
+
+def volume_command(button, activity_name="", activity_id=""):
+    if button not in ("VOLUME_UP", "VOLUME_DOWN", "MUTE"):
+        return {"ok": False, "error": "Unknown volume command"}
+    cfg = get_room_config()
+    dev = room_config.resolve_volume_device(cfg, name=activity_name, entity_id=activity_id)
+    if not dev:
+        return denon_volume(button)
+    if dev.get("type") == "denon" and not (dev.get("config") or {}).get("host"):
+        return denon_volume(button)
+    drv = _driver_registry.create(dev, context=driver_context())
+    if drv:
+        return drv.send_command(button.lower())
+    return denon_volume(button)
 
 
 def send_remote_button(button, press="short_press"):
     if button in ("VOLUME_UP", "VOLUME_DOWN", "MUTE"):
-        return denon_volume(button)
-    alive, _version = remote_alive()
-    if not alive:
-        if button == "POWER":
-            return send_saved_power_off()
-        label = BUTTON_LABELS.get(button)
-        if not label:
-            return {"ok": False, "error": "That button needs the remote awake."}
+        alive, _v = remote_alive()
         cache = read_json(CACHE, {})
-        name = shown_activity(cache, False) or current_activity(cache) or ""
-        activity = find_activity(cache, name) if name else None
-        return send_asleep_label((activity or {}).get("entity_id") or "", name, label, "button:" + button)
+        sname = shown_activity(cache, alive) or current_activity(cache) or ""
+        sid = shown_activity_id(cache, alive) or ""
+        return volume_command(button, activity_name=sname, activity_id=sid)
     if button == "POWER":
         return send_power_off()
+    alive, _version = remote_alive()
+    cache = read_json(CACHE, {})
+    label = BUTTON_LABELS.get(button) or ""
+    press_key = "long_press" if press in ("LONG", "long_press") else "short_press"
+    control_id = "button:" + button + (":long" if press_key == "long_press" else "")
+    shown_name = shown_activity(cache, alive) or current_activity(cache) or ""
+    shown_id = shown_activity_id(cache, alive) or ((find_activity(cache, shown_name) or {}).get("entity_id") or "")
+    if label and shown_name:
+        direct = try_direct_label(shown_id, shown_name, label, control_id)
+        if direct and direct.get("ok"):
+            return direct
+    if not alive:
+        if not label:
+            return {"ok": False, "error": "That button needs the remote awake."}
+        return send_asleep_label(shown_id, shown_name, label, control_id)
     press_key = "long_press" if press in ("LONG", "long_press") else "short_press"
     cache = read_json(CACHE, {})
-    name = current_activity(cache)
+    name = shown_activity(cache, alive) or current_activity(cache)
     activity = find_activity(cache, name) if name else None
     if not activity:
         refresh_cache()
         cache = read_json(CACHE, {})
-        name = current_activity(cache)
+        name = shown_activity(cache, alive) or current_activity(cache)
         activity = find_activity(cache, name) if name else None
     if not activity:
         return {"ok": False, "error": "No running activity on the remote."}
@@ -1907,6 +2696,20 @@ def shown_activity(cache, alive):
         for item in cache.get("activities") or []:
             if str(item.get("state") or "").upper() in ("ON", "RUNNING"):
                 return item.get("name")
+    pending = read_json(STATE, {}) or {}
+    retained = _retained_activity(pending)
+    if retained:
+        match = _pending_activity_item(cache, pending)
+        return (match or {}).get("name") or retained
+    if pending.get("activity") == "Power Off":
+        return None
+    memory = read_json(REMOTE_ACTIVITY, {}) or {}
+    if memory.get("activity"):
+        previous = _pending_activity_item(cache, memory)
+        if previous and (not alive or str(previous.get("state") or "").upper() in ("UNAVAILABLE", "UNKNOWN", "")):
+            return previous.get("name") or memory["activity"]
+    if alive:
+        return None
     ha = (ha_state(LIVING_ROOM_SELECT) or {}).get("state")
     if ha and ha not in ("Power Off", "unavailable", "unknown"):
         return ha
@@ -2149,11 +2952,18 @@ def activity_choice_for(entity_id, name=""):
 
 
 def asleep_device(name, choice=""):
+    cfg = get_room_config()
+    if cfg.get("activities"):
+        act = room_config.find_activity_config(cfg, name=name or "", choice=choice or "")
+        if act is not None:
+            return room_config.resolve_activity_device_type(cfg, name=name or "", choice=choice or "")
     label = choice or name or ""
     if name == "PlayStation 5":
         return "playstation"
     if name == "Blu Ray":
         return "bluray"
+    if name == "Amazon Stick":
+        return "firetv"
     if name in ("Apple TV", "YouTube", "BBC iPlayer") or label.endswith(" 2"):
         return "appletv"
     if name in ("Sky Q", "Apple AirPlay", "HEOS", "Netflix", "Prime", "BBC IPlayer", "DAZN", "Disney+", "YouTube TV"):
@@ -2293,34 +3103,145 @@ BLURAY_IR = {
     "sub": "SUBTITLE",
     "on": "POWER_ON",
 }
+AVS3_IR_PRONTO = {
+    "HDMI_1": "0000 006D 0096 0000 0084 0042 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0AEF 0084 0042 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0AEF 0084 0042 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0AEF",
+    "HDMI_2": "0000 006D 0096 0000 0084 0042 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0010 0010 0031 0010 0031 0010 0010 0010 0AEF 0084 0042 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0010 0010 0031 0010 0031 0010 0010 0010 0AEF 0084 0042 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0010 0010 0031 0010 0031 0010 0010 0010 0AEF",
+    "HDMI_3": "0000 006D 0096 0000 0084 0042 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0031 0010 0010 0010 0AEF 0084 0042 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0031 0010 0010 0010 0AEF 0084 0042 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0031 0010 0010 0010 0010 0010 0010 0010 0010 0010 0031 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0010 0010 0010 0010 0031 0010 0031 0010 0031 0010 0031 0010 0010 0010 0031 0010 0010 0010 0AEF",
+}
+AVS3_INPUT_ALIASES = {
+    "hdmi_1": "HDMI_1",
+    "hdmi 1": "HDMI_1",
+    "hdmi1": "HDMI_1",
+    "input1": "HDMI_1",
+    "input 1": "HDMI_1",
+    "1": "HDMI_1",
+    "hdmi_2": "HDMI_2",
+    "hdmi 2": "HDMI_2",
+    "hdmi2": "HDMI_2",
+    "input2": "HDMI_2",
+    "input 2": "HDMI_2",
+    "2": "HDMI_2",
+    "hdmi_3": "HDMI_3",
+    "hdmi 3": "HDMI_3",
+    "hdmi3": "HDMI_3",
+    "input3": "HDMI_3",
+    "input 3": "HDMI_3",
+    "3": "HDMI_3",
+}
+FIRETV_LABELS = {
+    "up": "dpad_up",
+    "down": "dpad_down",
+    "left": "dpad_left",
+    "right": "dpad_right",
+    "ok": "select",
+    "select": "select",
+    "back": "back",
+    "home": "home",
+    "menu": "menu",
+    "play/pause": "play_pause",
+    "play": "play_pause",
+    "pause": "pause",
+    "rewind": "rewind",
+    "rew": "rewind",
+    "previous": "rewind",
+    "prev": "rewind",
+    "fast forward": "fast_forward",
+    "ff": "fast_forward",
+    "next": "fast_forward",
+    "power": "power",
+    "wake": "power_on",
+    "on": "power_on",
+    "sleep": "power_off",
+}
+
+
+def normalize_avs3_input(name, switch_id=""):
+    key = normalize_label(name)
+    sw = room_config.resolve_hdmi_switch(get_room_config(), switch_id=switch_id)
+    if sw:
+        sw_cfg = sw.get("config") or {}
+        aliases = sw_cfg.get("aliases") or {}
+        codes = sw_cfg.get("codes") or {}
+        if key in aliases:
+            return aliases[key]
+        upper = str(name or "").strip().upper()
+        if upper in codes:
+            return upper
+    return AVS3_INPUT_ALIASES.get(key, "")
+
+
+def send_firetv_command(command, device_id=""):
+    if device_id:
+        dev = room_config.get_device(get_room_config(), device_id)
+        if dev and dev.get("type") == "firetv":
+            drv = _driver_registry.create(dev, context=driver_context())
+            if drv:
+                return drv.send_command(command)
+    return firetv_direct.send_key(command)
 
 
 def send_sky_command(command):
     if command not in SKY_COMMANDS:
         return {"ok": False, "error": "Sky command not allowed"}
-    if direct_control.sky_press(command):
+    if direct_control.sky_press(command) or direct_now.send_sky_key(command):
         return {"ok": True, "path": "sky-box"}
+    if SKY_PLAYER and ha_service("media_player", "play_media", SKY_PLAYER, {"media_content_type": "skyq", "media_content_id": command}):
+        return {"ok": True, "path": "sky-ha"}
     return {"ok": False, "error": "The Sky Q box did not take that command.", "path": "sky-box"}
+
+
+def send_sky_channel(label):
+    if direct_now.send_sky_channel(label):
+        return {"ok": True, "path": "sky-box"}
+    if SKY_PLAYER and ha_service("media_player", "select_source", SKY_PLAYER, {"source": label}):
+        return {"ok": True, "path": "sky-ha"}
+    return {"ok": False, "error": "The Sky Q box did not tune that channel.", "path": "sky-box"}
 
 
 def send_apple_command(command):
     if command not in APPLE_COMMANDS:
         return {"ok": False, "error": "Apple TV command not allowed"}
-    if not APPLETV_REMOTE:
-        return {"ok": False, "error": "Apple TV is not configured for Home Assistant fallback."}
-    return {"ok": ha_service("remote", "send_command", APPLETV_REMOTE, {"command": command}), "path": "appletv"}
+    if direct_now.send_apple_key(command):
+        return {"ok": True, "path": "appletv"}
+    if APPLETV_REMOTE and ha_service("remote", "send_command", APPLETV_REMOTE, {"command": command}):
+        return {"ok": True, "path": "appletv-ha"}
+    return {"ok": False, "error": "Apple TV did not take that command.", "path": "appletv"}
 
 
 def send_apple_app_switcher():
-    if not APPLETV_REMOTE:
-        return {"ok": False, "error": "Apple TV is not configured for Home Assistant fallback."}
-    ok = ha_service(
+    if direct_now.send_apple_app_switcher():
+        return {"ok": True, "path": "appletv"}
+    if APPLETV_REMOTE and ha_service(
         "remote",
         "send_command",
         APPLETV_REMOTE,
         {"command": "home", "num_repeats": 2, "delay_secs": 0.2},
-    )
-    return {"ok": ok, "path": "appletv"}
+    ):
+        return {"ok": True, "path": "appletv-ha"}
+    return {"ok": False, "error": "Apple TV did not open App Switcher.", "path": "appletv"}
+
+
+def send_apple_stop():
+    if direct_now.send_apple_key("stop"):
+        return {"ok": True, "path": "appletv"}
+    if APPLETV_PLAYER and ha_service("media_player", "media_stop", APPLETV_PLAYER):
+        return {"ok": True, "path": "appletv-ha"}
+    return {"ok": False, "error": "Apple TV did not stop playback.", "path": "appletv"}
+
+
+def send_apple_sleep():
+    if direct_now.send_apple_sleep():
+        return True
+    return bool(APPLETV_PLAYER and ha_service("media_player", "turn_off", APPLETV_PLAYER))
+
+
+def send_playstation_wake():
+    status, body = http_json("POST", PS5_CONTROL + "/wakeup", {}, timeout=12)
+    if status == 200 and isinstance(body, dict) and body.get("ok") is True:
+        return {"ok": True, "path": "playstation"}
+    if PS5_SWITCH and ha_service("switch", "turn_on", PS5_SWITCH):
+        return {"ok": True, "path": "playstation-ha"}
+    return {"ok": False, "error": "PlayStation did not wake up.", "path": "playstation"}
 
 
 def send_playstation_button(button, press="short_press"):
@@ -2437,10 +3358,34 @@ def send_playstation_session(path):
     return {"ok": False, "error": "PlayStation control did not take that session command.", "path": "playstation"}
 
 
+def _run_named_macro(macro_name):
+    macros = {
+        "sky_fix": send_sky_fix,
+        "sky_input": send_sky_input,
+        "bbc_iplayer_fix": send_bbc_iplayer_fix,
+        "playstation_fix": send_playstation_fix,
+        "recover_hdmi": send_recover_hdmi,
+        "ps5_reconnect": lambda: send_playstation_session("/reconnect"),
+        "ps5_disconnect": lambda: send_playstation_session("/disconnect"),
+    }
+    fn = macros.get(str(macro_name or "").strip())
+    return fn() if fn else None
+
+
 def send_direct_label(name, label, control_id=""):
     key = normalize_label(label)
     press = "long_press" if str(control_id).endswith(":long") or key.endswith(" hold") else "short_press"
     activity = name or ""
+    cfg = get_room_config()
+    if cfg.get("activities"):
+        act = room_config.find_activity_config(cfg, name=activity)
+        if act is not None:
+            if key == "voice" and act.get("voice_target") == "sky":
+                return send_sky_voice(press)
+            macro = (act.get("direct_macros") or {}).get(key)
+            if macro:
+                return _run_named_macro(macro)
+            return None
     if key == "voice" and activity in SKY_VOICE_ACTIVITIES:
         return send_sky_voice(press)
     if key == "fix" and activity in ("Sky Q",):
@@ -2472,6 +3417,47 @@ def send_direct_control(entity_id, control_id):
     return send_direct_label(name, label, control_id)
 
 
+DIGITS_COLOR_ICONS = {
+    "custom:community-icon-e908799f-5bc1-4244-92a2-e6e84045b7d9.png": "red",
+    "custom:community-icon-c5b664c6-ce7f-47a4-baf0-7e3dff50693d.png": "green",
+    "custom:community-icon-040f5fc1-361a-4c0d-ab94-b654a8138fe7.png": "yellow",
+    "custom:community-icon-bcd2fc29-d9f8-470b-8405-837c23290207.png": "blue",
+}
+
+
+def cached_control_icon(entity_id, control_id):
+    if not control_id:
+        return ""
+    cache = read_json(CONTROLS_CACHE, {})
+    entry = (cache.get("activities") or {}).get(entity_id) or {}
+    for page in entry.get("pages") or []:
+        for item in page.get("items") or []:
+            if item.get("id") == control_id:
+                return str(item.get("icon") or "")
+    return ""
+
+
+def send_light_label(label):
+    key = normalize_label(label)
+    if not key:
+        return None
+    for entity, display in LIGHTS:
+        if normalize_label(display) == key:
+            if entity.startswith("scene."):
+                ok = ha_service("scene", "turn_on", entity)
+                if ok:
+                    return {"ok": True, "path": "ha_scene", "entity": entity}
+                return {"ok": False, "error": "Home Assistant did not run that lighting scene.", "path": "ha_scene", "entity": entity}
+            state = ha_state(entity) or {}
+            service = "turn_off" if state.get("state") == "on" else "turn_on"
+            domain = entity.split(".", 1)[0]
+            ok = ha_service(domain, service, entity)
+            if ok:
+                return {"ok": True, "path": "ha_entity", "entity": entity}
+            return {"ok": False, "error": "Home Assistant did not toggle that light.", "path": "ha_entity", "entity": entity}
+    return None
+
+
 def send_asleep_label(entity_id, name, label, control_id=""):
     choice, base_name = activity_choice_for(entity_id, name)
     device = asleep_device(base_name or name, choice)
@@ -2483,17 +3469,40 @@ def send_asleep_label(entity_id, name, label, control_id=""):
     direct = send_direct_label(base_name or name, label, control_id)
     if direct is not None:
         return direct
+    light_result = send_light_label(label)
+    if light_result is not None:
+        return light_result
+    if page.lower() == "lights" and cached_control_icon(entity_id, control_id) == "uc:fire-flame":
+        flame_result = send_light_label("Boost Radiator")
+        if flame_result is not None:
+            return flame_result
+    if "channel" in page.lower():
+        return send_sky_channel(label)
+    if page.lower() == "digits":
+        if key.isdigit() and len(key) == 1:
+            return send_sky_command(key)
+        if key in ("red", "green", "yellow", "blue"):
+            return send_sky_command(key)
+        if key == "fix":
+            return send_sky_fix()
+        color = DIGITS_COLOR_ICONS.get(cached_control_icon(entity_id, control_id))
+        if color:
+            return send_sky_command(color)
+    if page.lower() == "apple tv" and key in ("play/pause", "previous", "next"):
+        return send_apple_command({"play/pause": "play_pause", "previous": "previous", "next": "next"}[key])
+    if page.lower() in ("blu ray", "ub820") and key in BLURAY_IR:
+        return dock_ir(BLURAY_IR[key])
     if key in ("audyssey on", "audyssey off", "audyssey"):
         mode = "on" if key.endswith(" on") else "off" if key.endswith(" off") else "toggle"
         if direct_control.denon_audyssey(mode):
             return {"ok": True, "path": "denon"}
         return {"ok": False, "error": "The receiver did not take that Audyssey command.", "path": "denon"}
     if key in ("volume +", "vol +", "volume up"):
-        return denon_volume("VOLUME_UP")
+        return volume_command("VOLUME_UP", activity_name=base_name or name, activity_id=entity_id)
     if key in ("volume -", "vol -", "volume down"):
-        return denon_volume("VOLUME_DOWN")
+        return volume_command("VOLUME_DOWN", activity_name=base_name or name, activity_id=entity_id)
     if key == "mute":
-        return denon_volume("MUTE")
+        return volume_command("MUTE", activity_name=base_name or name, activity_id=entity_id)
     if key in ("screen on", "screen off"):
         if direct_control.lg_screen(key == "screen on"):
             return {"ok": True, "path": "lg"}
@@ -2517,7 +3526,7 @@ def send_asleep_label(entity_id, name, label, control_id=""):
         return {"ok": False, "error": "This page does not turn devices off while the remote is asleep."}
     if device == "playstation":
         if key == "on":
-            return {"ok": ha_service("switch", "turn_on", PS5_SWITCH), "path": "playstation"}
+            return send_playstation_wake()
         button = PS5_LABELS.get(key)
         if not button:
             return {"ok": False, "error": label + " needs the remote awake. PlayStation control has no matching button."}
@@ -2525,7 +3534,8 @@ def send_asleep_label(entity_id, name, label, control_id=""):
     if device == "sky":
         command = SKY_LABELS.get(key)
         if command == "play_pause":
-            state = str((ha_state(SKY_PLAYER) or {}).get("state") or "")
+            sky_direct = direct_now.sky_now() or {}
+            state = str(sky_direct.get("state") or (ha_state(SKY_PLAYER) or {}).get("state") or "")
             command = "pause" if state == "playing" else "play"
         if command:
             return send_sky_command(command)
@@ -2534,16 +3544,13 @@ def send_asleep_label(entity_id, name, label, control_id=""):
         if key in ("red", "green", "yellow", "blue"):
             return send_sky_command(key)
         if "channel" in page.lower() or sky_channel_entry(label):
-            if SKY_PLAYER and ha_service("media_player", "select_source", SKY_PLAYER, {"source": label}):
-                return {"ok": True, "path": "sky"}
+            return send_sky_channel(label)
         if key == "voice":
             return {"ok": False, "error": "Voice needs the remote awake."}
         return {"ok": False, "error": label + " needs the remote awake."}
     if device == "appletv":
         if key == "stop":
-            if not APPLETV_PLAYER:
-                return {"ok": False, "error": "Apple TV is not configured for Home Assistant fallback."}
-            return {"ok": ha_service("media_player", "media_stop", APPLETV_PLAYER), "path": "appletv"}
+            return send_apple_stop()
         command = APPLE_LABELS.get(key)
         if command:
             return send_apple_command(command)
@@ -2573,8 +3580,11 @@ def send_asleep_label(entity_id, name, label, control_id=""):
         if direct_control.lg_button("INFO"):
             return {"ok": True, "path": "lg"}
         return {"ok": False, "error": "The television did not take Info.", "path": "lg"}
-    if name == "Amazon Stick" or base_name == "Amazon Stick":
-        return {"ok": False, "error": "Amazon Stick is off, and its control ports are closed while it is off. Stick buttons were not sent, and the stick was not turned on. Volume, Mute, and Audyssey still go to the receiver."}
+    if device == "firetv" or name == "Amazon Stick" or base_name == "Amazon Stick":
+        command = FIRETV_LABELS.get(key)
+        if command:
+            return send_firetv_command(command)
+        return {"ok": False, "error": label + " is not mapped for Amazon Stick."}
     return {"ok": False, "error": label + " needs the remote awake."}
 
 
@@ -2594,6 +3604,8 @@ PS5_DIRECT_BUTTONS = {
 
 def send_playstation_control(entity_id, control_id):
     button = str(control_id).split(":", 1)[-1].upper()
+    if button.endswith(":LONG"):
+        button = button[:-5]
     if button not in PS5_DIRECT_BUTTONS:
         return {"ok": False, "error": "That PlayStation button is not allowed."}
     entity_id = resolve_activity_id(entity_id)
@@ -2605,12 +3617,105 @@ def send_playstation_control(entity_id, control_id):
     return send_playstation_button(button, press)
 
 
+def try_direct_label(entity_id, name, label, control_id=""):
+    if not label:
+        return None
+    choice, base_name = activity_choice_for(entity_id, name)
+    device = asleep_device(base_name or name, choice)
+    key = normalize_label(label)
+    page = cached_page_name(entity_id, control_id)
+    press = "long_press" if str(control_id).endswith(":long") or key.endswith(" hold") else "short_press"
+    direct = send_direct_label(base_name or name, label, control_id)
+    if direct is not None:
+        return direct
+    light_result = send_light_label(label)
+    if light_result is not None:
+        return light_result
+    if page.lower() == "lights" and cached_control_icon(entity_id, control_id) == "uc:fire-flame":
+        flame_result = send_light_label("Boost Radiator")
+        if flame_result is not None:
+            return flame_result
+    if "channel" in page.lower():
+        return send_sky_channel(label)
+    if page.lower() == "digits":
+        if key.isdigit() and len(key) == 1:
+            return send_sky_command(key)
+        if key in ("red", "green", "yellow", "blue"):
+            return send_sky_command(key)
+        if key == "fix":
+            return send_sky_fix()
+        color = DIGITS_COLOR_ICONS.get(cached_control_icon(entity_id, control_id))
+        if color:
+            return send_sky_command(color)
+    if page.lower() == "apple tv" and key in ("play/pause", "previous", "next"):
+        return send_apple_command({"play/pause": "play_pause", "previous": "previous", "next": "next"}[key])
+    if page.lower() in ("blu ray", "ub820") and key in BLURAY_IR:
+        return dock_ir(BLURAY_IR[key])
+    if key in ("volume +", "vol +", "volume up"):
+        return volume_command("VOLUME_UP", activity_name=base_name or name, activity_id=entity_id)
+    if key in ("volume -", "vol -", "volume down"):
+        return volume_command("VOLUME_DOWN", activity_name=base_name or name, activity_id=entity_id)
+    if key == "mute":
+        return volume_command("MUTE", activity_name=base_name or name, activity_id=entity_id)
+    if key in ("screen on", "screen off"):
+        return {"ok": bool(direct_control.lg_screen(key == "screen on")), "path": "lg"}
+    if device == "playstation":
+        if key == "on":
+            return send_playstation_wake()
+        button = PS5_LABELS.get(key)
+        if button:
+            return send_playstation_button(button, press)
+        return None
+    if device == "sky":
+        command = SKY_LABELS.get(key)
+        if command == "play_pause":
+            sky_direct = direct_now.sky_now() or {}
+            state = str(sky_direct.get("state") or (ha_state(SKY_PLAYER) or {}).get("state") or "")
+            command = "pause" if state == "playing" else "play"
+        if command:
+            return send_sky_command(command)
+        if key.isdigit() and len(key) == 1:
+            return send_sky_command(key)
+        if key in ("red", "green", "yellow", "blue"):
+            return send_sky_command(key)
+        if "channel" in page.lower() or sky_channel_entry(label):
+            return send_sky_channel(label)
+        return None
+    if device == "appletv":
+        if key == "stop":
+            return send_apple_stop()
+        if key == "app switcher":
+            return send_apple_app_switcher()
+        command = APPLE_LABELS.get(key)
+        if command:
+            return send_apple_command(command)
+        if key in ("channel +", "channel -"):
+            return send_apple_command("channel_up" if key == "channel +" else "channel_down")
+        return None
+    if device == "firetv":
+        command = FIRETV_LABELS.get(key)
+        if command:
+            return send_firetv_command(command)
+        return None
+    if key == "info" and device != "bluray":
+        if direct_control.lg_button("INFO"):
+            return {"ok": True, "path": "lg"}
+    return None
+
+
 def send_activity_control(entity_id, control_id):
     if str(control_id).startswith("ps5:"):
         return send_playstation_control(entity_id, control_id)
     direct = send_direct_control(entity_id, control_id)
     if direct is not None:
         return direct
+    resolved_id = resolve_activity_id(entity_id)
+    resolved_name = activity_name_for_id(resolved_id)
+    resolved_label = cached_control_label(resolved_id, control_id)
+    if resolved_label and resolved_name:
+        direct_hit = try_direct_label(resolved_id, resolved_name, resolved_label, control_id)
+        if direct_hit and direct_hit.get("ok"):
+            return direct_hit
     alive, _version = remote_alive()
     if not alive:
         return send_asleep_control(entity_id, control_id)
@@ -2655,7 +3760,39 @@ def send_activity_control(entity_id, control_id):
     return {"ok": send_status in (200, 204), "status": send_status}
 
 
-def power_off_steps(name):
+def _power_step_callable(step):
+    action = str(step.get("action") or "").strip()
+    device_id = str(step.get("device_id") or "").strip()
+    params = step.get("params") or {}
+    builtins = {
+        "lg_power_off": direct_control.lg_power_off,
+        "sky_turn_off": direct_control.sky_turn_off,
+        "apple_sleep": send_apple_sleep,
+        "denon_mute": direct_control.denon_mute,
+        "denon_dim_off": direct_control.denon_dim_off,
+        "denon_power_off": direct_control.denon_power_off,
+        "bluray_power_off": lambda: dock_ir("POWER_OFF", allow_power=True).get("ok") is True,
+    }
+    if action in builtins:
+        return builtins[action]
+    if device_id:
+        return lambda: bool(send_device_command(device_id, action, params).get("ok"))
+    return lambda: False
+
+
+def power_off_steps(name, choice="", entity_id=""):
+    cfg = get_room_config()
+    act = room_config.find_activity_config(cfg, name=name or "", choice=choice or "", entity_id=entity_id or "")
+    if act is not None and act.get("power_off_steps") is not None:
+        return [
+            (str(s.get("label") or s.get("action") or "step"), _power_step_callable(s))
+            for s in act["power_off_steps"]
+        ]
+    if cfg.get("default_power_off_steps"):
+        return [
+            (str(s.get("label") or s.get("action") or "step"), _power_step_callable(s))
+            for s in cfg["default_power_off_steps"]
+        ]
     steps = []
     if name == "Screen Cleaning":
         return steps
@@ -2663,7 +3800,7 @@ def power_off_steps(name):
     if name in ("Sky Q", "Apple AirPlay", "HEOS"):
         steps.append(("sky-off", direct_control.sky_turn_off))
     if name in ("Apple TV", "Apple AirPlay", "YouTube", "BBC iPlayer") or str(name or "").endswith(" 2"):
-        steps.append(("apple-off", lambda: ha_service("media_player", "turn_off", APPLETV_PLAYER)))
+        steps.append(("apple-off", send_apple_sleep))
     if name in ("Sky Q", "Apple TV", "PlayStation 5"):
         steps.append(("denon-mute", direct_control.denon_mute))
         steps.append(("denon-dim", direct_control.denon_dim_off))
@@ -2689,7 +3826,20 @@ def send_saved_power_off():
             time.sleep(0.2)
         if not step():
             failed.append(label)
-    write_json(STATE, {"activity": "Power Off", "sync": "waiting", "saved": time.time()})
+    _update_ha_activity_select("Power Off")
+    with _activity_sync_lock:
+        write_json(REMOTE_ACTIVITY, {})
+        write_json(STATE, {"activity": "Power Off", "sync": "waiting", "saved": time.time()})
+        _reset_activity_sync_runtime()
+    if alive:
+        running = _remote_running_activity(cache)
+        if running and (running.get("name") or "") != "PlayStation 5" and _send_remote_activity_off(running):
+            refresh_cache()
+            write_json(STATE, {})
+        else:
+            write_json(STATE, {"activity": "Power Off", "sync": "waiting", "saved": time.time()})
+    else:
+        write_json(STATE, {"activity": "Power Off", "sync": "waiting", "saved": time.time()})
     return {
         "ok": not failed,
         "path": "saved-off",
@@ -2748,25 +3898,31 @@ def send_remote_ir(remote_id, command):
     return {"ok": status in (200, 204), "status": status, "path": "remote"}
 
 
-def dock_ir(command, allow_power=False):
-    allowed = DOCK_IR | ({"POWER_OFF"} if allow_power else set())
-    if command not in allowed:
-        return {"ok": False, "error": "That Blu Ray command is not sent from this page."}
-    hosts = [host for host in DOCKS if dock_alive(host)]
+def _select_dock_hosts(dock=None):
+    all_docks = list(DOCKS)
+    if dock is not None and str(dock).strip() != "":
+        dock_str = str(dock).strip()
+        if dock_str.isdigit():
+            idx = int(dock_str)
+            all_docks = [all_docks[idx]] if 0 <= idx < len(all_docks) else []
+        elif dock_str in all_docks:
+            all_docks = [dock_str]
+        else:
+            all_docks = []
+    return [host for host in all_docks if dock_alive(host)]
+
+
+def _send_dock_pronto(code_value, fmt="pronto", dock=None, all_docks=False):
+    if not code_value:
+        return False, "empty code", None
+    hosts = _select_dock_hosts(dock=dock)
     if not hosts:
-        return {"ok": False, "error": "No configured dock answered."}
-    cache = read_json(IR_CACHE, {})
-    code = (cache.get("learned") or {}).get(command)
-    if not code or not code.get("value"):
-        return {
-            "ok": False,
-            "error": "Learned Blu Ray codes are not cached yet. They normally leave the handset blaster.",
-        }
+        return False, "no dock answered", None
     try:
         import asyncio
         import websockets
     except Exception:
-        return {"ok": False, "error": "Dock client is unavailable."}
+        return False, "dock client unavailable", None
 
     async def send(host, password):
         uri = f"ws://{host}/ws"
@@ -2782,25 +3938,51 @@ def dock_ir(command, allow_power=False):
                 "type": "dock",
                 "id": 1,
                 "command": "ir_send",
-                "code": code.get("value"),
-                "format": str(code.get("format") or "pronto").lower(),
+                "code": code_value,
+                "format": str(fmt or "pronto").lower(),
                 "int_side": True,
                 "int_top": True,
             }))
             reply = json.loads(await asyncio.wait_for(ws.recv(), timeout=4))
             return reply.get("code") in (200, 202), str(reply.get("code"))
 
-    ok, detail = False, "error"
+    any_ok, detail, used_index = False, "error", None
     for host in hosts:
+        host_ok = False
         for password in _secrets.get("dock_passwords") or [""]:
             try:
-                ok, detail = asyncio.run(send(host, password))
+                host_ok, detail = asyncio.run(send(host, password))
             except Exception:
-                ok, detail = False, "error"
-            if ok:
+                host_ok, detail = False, "error"
+            if host_ok:
+                any_ok = True
+                if used_index is None:
+                    try:
+                        used_index = list(DOCKS).index(host)
+                    except ValueError:
+                        used_index = None
                 break
-        if ok:
+        if any_ok and not all_docks:
             break
+    return any_ok, ("sent" if any_ok else detail), used_index
+
+
+def dock_ir(command, allow_power=False):
+    allowed = DOCK_IR | ({"POWER_OFF"} if allow_power else set())
+    if command not in allowed:
+        return {"ok": False, "error": "That Blu Ray command is not sent from this page."}
+    cache = read_json(IR_CACHE, {})
+    code = (cache.get("learned") or {}).get(command)
+    if not code or not code.get("value"):
+        return {
+            "ok": False,
+            "error": "Learned Blu Ray codes are not cached yet. They normally leave the handset blaster.",
+        }
+    ok, detail, _dock_idx = _send_dock_pronto(code.get("value"), fmt=code.get("format") or "pronto")
+    if not ok and detail == "no dock answered":
+        return {"ok": False, "error": "No configured dock answered."}
+    if not ok and detail == "dock client unavailable":
+        return {"ok": False, "error": "Dock client is unavailable."}
     return {
         "ok": ok,
         "note": (
@@ -2809,6 +3991,29 @@ def dock_ir(command, allow_power=False):
             else "The dock did not send. Learned Blu Ray commands normally leave the handset blaster."
         ),
         "detail": detail if not ok else "sent",
+    }
+
+
+def send_avs3_ir(input_name, dock=None, switch_id=""):
+    sw = room_config.resolve_hdmi_switch(get_room_config(), switch_id=switch_id)
+    sw_cfg = (sw.get("config") or {}) if sw else {}
+    codes = sw_cfg.get("codes") if isinstance(sw_cfg.get("codes"), dict) and sw_cfg.get("codes") else AVS3_IR_PRONTO
+    fmt = str(sw_cfg.get("format") or "pronto")
+    canonical = normalize_avs3_input(input_name, switch_id=switch_id)
+    if not canonical or canonical not in codes:
+        expected = ", ".join(sorted(codes.keys()))
+        return {"ok": False, "error": f"HDMI switch input must be one of: {expected}."}
+    target_dock = dock if dock is not None else (sw_cfg.get("dock") or None)
+    ok, detail, dock_idx = _send_dock_pronto(codes[canonical], fmt=fmt, dock=target_dock, all_docks=(target_dock is None))
+    if not ok and detail == "no dock answered":
+        return {"ok": False, "error": "No configured dock answered.", "input": canonical}
+    return {
+        "ok": ok,
+        "device": (sw.get("id") if sw else "avs3"),
+        "input": canonical,
+        "path": "dock-ir",
+        "dock_index": dock_idx,
+        "detail": "sent" if ok else detail,
     }
 
 
@@ -2854,6 +4059,50 @@ def cache_learned_ir():
     return bool(learned)
 
 
+def _direct_state(reader, entity_id, default_name):
+    try:
+        snap = reader() or {}
+    except Exception:
+        snap = {}
+    state = str(snap.get("state") or snap.get("power") or "").strip().lower()
+    if state:
+        if state == "pwon":
+            state = "on"
+        elif state in ("pwstandby", "standby"):
+            state = "standby"
+        return {"state": state, "name": default_name}
+    if snap.get("volume") is not None:
+        return {"state": "on", "name": default_name}
+    return ha_state(entity_id)
+
+
+def _type_configured(cfg, dev_type, legacy_entity):
+    if legacy_entity:
+        return True
+    if room_config.get_devices_by_type(cfg, dev_type):
+        return True
+    return False
+
+
+def direct_device_states():
+    cfg = get_room_config()
+    specs = (
+        ("lg", "lg_webos", direct_now.lg_now, LG_PLAYER, "LG TV"),
+        ("denon", "denon", direct_now.denon_now, DENON_PLAYER, "Denon AVR"),
+        ("sky", "sky", direct_now.sky_now, SKY_PLAYER, "Sky Q"),
+        ("appletv", "appletv", direct_now.apple_tv_now, APPLETV_PLAYER, "Apple TV"),
+        ("ps5", "ps5", direct_now.playstation_now, PS5_SWITCH, "PlayStation 5"),
+        ("bluray", "bluray_ir", direct_now.bluray_now, BLURAY_PLAYER, "Blu-ray"),
+    )
+    out = {}
+    for key, dev_type, reader, legacy_entity, label in specs:
+        if _type_configured(cfg, dev_type, legacy_entity):
+            out[key] = _direct_state(reader, legacy_entity, label)
+        else:
+            out[key] = {"name": label, "state": "unconfigured"}
+    return out
+
+
 def status_payload():
     alive, version = remote_alive()
     if alive:
@@ -2878,8 +4127,13 @@ def status_payload():
     if alive:
         prefetch_activity_controls(cache)
     playing = now_playing_payload(shown_activity(cache, alive), shown_activity_id(cache, alive))
+    cfg = get_room_config()
+    vol_dev = room_config.resolve_volume_device(cfg)
     return {
         "remote_awake": alive,
+        "remote3_configured": remote3_configured(),
+        "volume_device_id": (vol_dev or {}).get("id") or "",
+        "configured_devices": len(cfg.get("devices") or []),
         "firmware": (version or {}).get("os"),
         "activity": activity_choice_label(cache, shown_activity_id(cache, alive), shown_activity(cache, alive) or ""),
         "activity_id": shown_activity_id(cache, alive),
@@ -2892,17 +4146,10 @@ def status_payload():
         "docks": [{"answered": state} for state in dock_states],
         "learned_ir_cached": learned_ready,
         "panasonic3_commands": ir_cache.get("panasonic3_commands") or [],
-        "devices": {
-            "lg": ha_state(LG_PLAYER),
-            "denon": ha_state(DENON_PLAYER),
-            "sky": ha_state(SKY_PLAYER),
-            "appletv": ha_state(APPLETV_PLAYER),
-            "ps5": ha_state(PS5_SWITCH),
-            "bluray": ha_state(BLURAY_PLAYER),
-        },
+        "devices": direct_device_states(),
         "lights": lights,
         "layout": public_layout(),
-        "sync_note": "Firmware 2.9.13 cannot put the remote on an activity without running that activity again. This page will not do that.",
+        "sync_note": "Activities started while the remote is offline stay on. If the remote supports correcting its activity state, the add-on syncs it once the remote is ready, without running the start sequence again.",
         "blockers": {
             "handset": "Learned Panasonic UB820 commands normally leave the Remote 3 handset blaster.",
             "tv_dock": "Some Blu-ray remotes send from a dock. If that dock is offline, those buttons cannot work.",
@@ -2913,8 +4160,9 @@ def status_payload():
 
 
 def now_payload():
-    cache = read_json(CACHE, {})
     alive, _version = remote_alive()
+    sync_remote_cache_if_needed(alive)
+    cache = read_json(CACHE, {})
     activity = shown_activity(cache, alive)
     activity_id = shown_activity_id(cache, alive)
     playing = now_playing_payload(activity, activity_id)
@@ -2935,16 +4183,24 @@ def now_payload():
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
-        log(fmt % args)
+        msg = fmt % args
+        log_level = (os.environ.get("LOG_LEVEL") or "INFO").strip().upper()
+        if log_level != "DEBUG":
+            if ('"GET /api/now ' in msg or '"GET /api/artwork' in msg or '"GET /api/status ' in msg) and ('" 200 ' in msg or '" 304 ' in msg):
+                return
+        log(msg)
 
-    def _send(self, code, payload, content_type="application/json"):
+    def _send(self, code, payload, content_type="application/json", cache_control="no-store", etag=None):
         raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         self.send_response(code)
         self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
+        if etag:
+            self.send_header("ETag", etag)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
-        self.wfile.write(raw)
+        if code != 304:
+            self.wfile.write(raw)
 
     def _body(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -2952,8 +4208,59 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         return json.loads(self.rfile.read(length).decode() or "{}")
 
+    def _client_ip(self):
+        return (self.client_address[0] if self.client_address else "") or ""
+
+    def _check_auth(self):
+        ok, _who = phone_auth.verify_request(self.headers, self._client_ip())
+        if not ok:
+            self._send(401, {"ok": False, "error": "unauthorized", "auth_required": True})
+            return False
+        return True
+
+    def _infer_base_url(self):
+        host = (self.headers.get("Host") or "").strip()
+        if host and not phone_auth.is_ingress_request(self.headers, self._client_ip()):
+            scheme = "https" if (self.headers.get("X-Forwarded-Proto") == "https") else "http"
+            return f"{scheme}://{host}"
+        ip = "127.0.0.1"
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                s.connect(("192.0.2.1", 80))
+                ip = s.getsockname()[0]
+            finally:
+                s.close()
+        except Exception:
+            pass
+        port = int(os.environ.get("LISTEN_PORT") or 8793)
+        return f"http://{ip}:{port}"
+
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == "/api/pair/status":
+            self._send(200, phone_auth.public_status())
+            return
+        if path in ("/", "/index.html"):
+            self._send(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
+            return
+        if path in ("/edit", "/edit.html"):
+            self._send(200, (ROOT / "edit.html").read_bytes(), "text/html; charset=utf-8")
+            return
+        if path in ("/wizard", "/wizard.html"):
+            self._send(200, (ROOT / "wizard.html").read_bytes(), "text/html; charset=utf-8")
+            return
+        if path == "/favicon.ico":
+            self._send(204, b"", "image/x-icon")
+            return
+        if path.startswith("/api/"):
+            if not self._check_auth():
+                return
+        if path == "/api/pair/phones":
+            st = phone_auth.public_status()
+            st["phones"] = phone_auth.list_phones()
+            self._send(200, st)
+            return
         if path == "/api/status":
             self._send(200, status_payload())
             return
@@ -2962,6 +4269,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/live-activity":
             self._send(200, live_activity.public_status())
+            return
+        if path == "/api/diag":
+            qs = parse_qs(urlparse(self.path).query)
+            limit = (qs.get("limit") or ["100"])[0]
+            kind = (qs.get("kind") or [""])[0]
+            since = (qs.get("since") or [""])[0]
+            errors = (qs.get("errors") or [""])[0]
+            self._send(200, read_diag(limit=limit, kind=kind, since=since, errors=errors))
             return
         if path == "/api/power":
             self._send(200, power_plan())
@@ -2976,7 +4291,12 @@ class Handler(BaseHTTPRequestHandler):
             if not payload:
                 self._send(404, {"error": "not found"})
                 return
-            self._send(200, payload, content_type)
+            etag = f'"{hashlib.sha256(payload).hexdigest()[:16]}"'
+            cc = "public, max-age=86400, immutable"
+            if self.headers.get("If-None-Match") == etag:
+                self._send(304, b"", content_type, cache_control=cc, etag=etag)
+                return
+            self._send(200, payload, content_type, cache_control=cc, etag=etag)
             return
         if path == "/api/controls":
             query = urlparse(self.path).query
@@ -2989,8 +4309,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/setup":
             self._send(200, setup_payload())
             return
+        if path == "/api/room-config":
+            self._send(200, {"ok": True, "config": room_config.public_room_config(get_room_config())})
+            return
+        if path == "/api/drivers":
+            self._send(200, {"ok": True, "drivers": _driver_registry.list_drivers()})
+            return
+        if path == "/api/devices":
+            self._send(200, {"ok": True, "devices": configured_devices_status()})
+            return
         if path == "/api/entities":
             self._send(200, entity_catalog())
+            return
+        if path == "/api/firetv/status":
+            self._send(200, firetv_direct.status())
+            return
+        if path == "/api/avs3/status":
+            self._send(200, {
+                "ok": True,
+                "device": "avs3",
+                "inputs": sorted(AVS3_IR_PRONTO.keys()),
+                "docks_configured": len(DOCKS),
+            })
             return
         if path in ("/", "/index.html"):
             self._send(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
@@ -3006,24 +4346,104 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         body = self._body()
+        if path == "/api/pair/claim":
+            res = phone_auth.claim_pairing(body.get("code", ""), body.get("device_name", "iPhone"))
+            self._send(200 if res.get("ok") else 400, res)
+            return
+        if path.startswith("/api/"):
+            if not self._check_auth():
+                return
+        if path == "/api/pair/start":
+            base_url = str(body.get("base_url") or "").strip() or self._infer_base_url()
+            rc = get_room_config()
+            room_name = str(body.get("room_name") or rc.get("room_name") or "Living Room")
+            ttl = int(body.get("ttl") or phone_auth.DEFAULT_PAIR_TTL)
+            self._send(200, phone_auth.start_pairing(base_url, room_name=room_name, ttl=ttl))
+            return
+        if path == "/api/pair/revoke":
+            res = phone_auth.revoke_phone(body.get("phone_id", ""))
+            self._send(200 if res.get("ok") else 404, res)
+            return
+        if path == "/api/pair/settings":
+            res = phone_auth.update_settings(
+                require_auth=body.get("require_auth"),
+                grace_mode=body.get("grace_mode"),
+            )
+            self._send(200, res)
+            return
+        if path == "/api/wizard/test-remote":
+            host = str(body.get("host") or "").strip()
+            if not host:
+                self._send(400, {"ok": False, "error": "Remote 3 host is required"})
+                return
+            try:
+                req = urllib.request.Request(f"http://{host}/api/pub/version", method="GET")
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    info = json.loads(resp.read().decode("utf-8", "replace") or "{}")
+                self._send(200, {"ok": True, "host": host, "version": info})
+            except Exception as exc:
+                self._send(200, {"ok": False, "host": host, "error": f"Could not reach Remote 3: {exc}"})
+            return
+        if path == "/api/wizard/import-remote":
+            host = str(body.get("host") or "").strip()
+            rc = get_room_config()
+            rc["remote3"] = {
+                "enabled": bool(host),
+                "host": host,
+                "mac": str(body.get("mac") or rc.get("remote3", {}).get("mac") or "").strip(),
+            }
+            saved = room_config.save_room_config(rc)
+            global _room_config_cache
+            _room_config_cache = saved
+            self._send(200, {"ok": True, "config": room_config.public_room_config(saved)})
+            return
         if path == "/api/setup":
             if not isinstance(body, dict):
                 self._send(400, {"ok": False, "error": "Layout must be an object"})
                 return
             self._send(200, {"ok": True, "layout": save_layout(body.get("layout") if isinstance(body.get("layout"), dict) else body)})
             return
+        if path == "/api/room-config":
+            if not isinstance(body, dict):
+                self._send(400, {"ok": False, "error": "Room config must be an object"})
+                return
+            raw_cfg = body.get("config") if isinstance(body.get("config"), dict) else body
+            self._send(200, {"ok": True, "config": save_room_config_payload(raw_cfg)})
+            return
+        if path == "/api/drivers/discover":
+            dtype = str(body.get("type") or "").strip().lower()
+            self._send(200, {"ok": True, "discovered": _driver_registry.discover_all(driver_type=dtype, context=driver_context())})
+            return
+        if path == "/api/drivers/pair":
+            res = pair_driver_device(body if isinstance(body, dict) else {})
+            self._send(200 if res.get("ok") else 400, res)
+            return
+        if path == "/api/devices/command":
+            res = send_device_command(
+                str(body.get("device_id") or ""),
+                str(body.get("command") or ""),
+                body.get("params") if isinstance(body.get("params"), dict) else {},
+            )
+            self._send(200 if res.get("ok") else 400, res)
+            return
         if path == "/api/activity":
             name = body.get("name")
             entity_id = body.get("entity_id")
             if entity_id:
                 name = None
-            elif name not in ACTIVITIES and name != "Power Off" and not find_activity(read_json(CACHE, {}), name):
+            elif name != "Power Off" and not find_activity(read_json(CACHE, {}), name) and name not in ACTIVITIES:
                 self._send(400, {"ok": False, "error": "Unknown activity"})
                 return
             if name == "Power Off":
                 self._send(200, send_power_off())
                 return
             self._send(200, start_activity(name, entity_id))
+            return
+        if path == "/api/diag":
+            client_ip = (self.client_address[0] if self.client_address else "")
+            res = record_diag(body, client_id=client_ip)
+            code = 429 if res.get("rate_limited") else (200 if res.get("ok") else 400)
+            self._send(code, res)
             return
         if path == "/api/button":
             self._send(200, send_remote_button(str(body.get("button") or ""), str(body.get("press") or "short_press")))
@@ -3047,7 +4467,34 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, send_screen(action == "on"))
             return
+        if path == "/api/firetv/pair/start":
+            res = firetv_direct.pair_start(
+                host=body.get("host"),
+                friendly_name=body.get("friendly_name"),
+                wake=bool(body.get("wake", True)),
+            )
+            self._send(200 if res.get("ok") else 400, res)
+            return
+        if path == "/api/firetv/pair/confirm":
+            res = firetv_direct.pair_confirm(str(body.get("pin") or ""))
+            self._send(200 if res.get("ok") else 400, res)
+            return
+        if path == "/api/firetv/adb/pair":
+            res = firetv_direct.adb_pair(host=body.get("host"))
+            self._send(200 if res.get("ok") else 400, res)
+            return
+        if path == "/api/firetv/command":
+            res = firetv_direct.send_key(str(body.get("command") or ""))
+            self._send(200 if res.get("ok") else 400, res)
+            return
+        if path == "/api/avs3/input":
+            res = send_avs3_ir(str(body.get("input") or body.get("command") or ""), dock=body.get("dock"))
+            self._send(200 if res.get("ok") else 400, res)
+            return
         if path == "/api/ir":
+            if str(body.get("device") or "").strip().lower() in ("avs3", "avs-3"):
+                self._send(200, send_avs3_ir(str(body.get("command") or body.get("input") or ""), dock=body.get("dock")))
+                return
             command = str(body.get("command") or "")
             path_name = str(body.get("path") or "auto")
             alive, _version = remote_alive()
@@ -3068,11 +4515,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/live-activity":
             result = live_activity.register_from_body(body)
-            if result.get("ok") and result.get("registered") and result.get("push_ready"):
+            if result.get("ok") and result.get("needs_initial_push") and result.get("push_ready"):
                 try:
                     live_activity.publish_now(now_payload(), force=True)
                 except Exception:
                     log("live activity push failed")
+            result.pop("needs_initial_push", None)
             self._send(200 if result.get("ok") else 400, result)
             return
         self._send(404, {"error": "not found"})
@@ -3087,7 +4535,9 @@ def fallback(body):
     if action == "denon_mute":
         return denon_volume("MUTE")
     if action == "lg_info":
-        return {"ok": ha_service("webostv", "button", LG_PLAYER, {"button": "INFO"})}
+        if direct_control.lg_button("INFO"):
+            return {"ok": True, "path": "lg"}
+        return {"ok": ha_service("webostv", "button", LG_PLAYER, {"button": "INFO"}), "path": "lg-ha"}
     if action == "sky":
         command = body.get("command")
         if command not in SKY_COMMANDS:
@@ -3113,7 +4563,7 @@ def fallback(body):
         domain = entity.split(".", 1)[0]
         return {"ok": ha_service(domain, service, entity)}
     if action == "ps5_on":
-        return {"ok": ha_service("switch", "turn_on", PS5_SWITCH)}
+        return send_playstation_wake()
     return {"ok": False, "error": "Unknown fallback action"}
 
 
@@ -3129,6 +4579,9 @@ def local_ipv4():
 
 
 def advertise_mdns():
+    if os.environ.get("DISABLE_MDNS") in ("1", "true", "yes"):
+        log("mdns disabled")
+        return None
     try:
         from zeroconf import ServiceInfo, Zeroconf
     except Exception:
@@ -3145,14 +4598,21 @@ def advertise_mdns():
         properties={"role": role},
         server=f"{socket.gethostname().split('.')[0]}.local.",
     )
-    zeroconf = Zeroconf()
-    zeroconf.register_service(info)
-    log("mdns advertised")
-    return zeroconf
+    try:
+        zeroconf = Zeroconf()
+        zeroconf.register_service(info, allow_name_change=True)
+        log("mdns advertised")
+        return zeroconf
+    except Exception:
+        log("mdns advertise failed")
+        return None
 
 
 def main():
+    DATA.mkdir(parents=True, exist_ok=True)
+    cfg = get_room_config(reload=True, persist=True)
     seed_data_files()
+    log("room config ready (" + ("Remote 3 + direct" if remote3_configured() else "standalone, no Remote 3") + f", {len(cfg.get('devices') or [])} devices, {len(cfg.get('activities') or [])} activities)")
     _load_ha()
     try:
         fill_missing_roles()
@@ -3160,19 +4620,32 @@ def main():
         log("device discovery unavailable")
     try:
         _load_remote_secrets()
-        remote_ready = bool(_secrets["remote_key"])
+        if remote3_configured():
+            remote_ready = bool(_secrets["remote_key"])
+            log("remote credentials loaded" if remote_ready else "remote credentials unavailable")
         dock_ready = bool(_secrets["dock_passwords"])
-        log("remote credentials loaded" if remote_ready else "remote credentials unavailable")
         log("dock credentials loaded" if dock_ready else "dock credentials unavailable")
     except Exception:
-        log("remote credentials unavailable")
+        if remote3_configured():
+            log("remote credentials unavailable")
     log("home assistant token loaded" if _secrets["ha_token"] else "home assistant token unavailable")
     log("live activity push ready" if live_activity.push_ready() else "live activity push credentials unavailable")
+    direct_now.start_apple_tv_client()
     live_activity.start_watcher(now_payload)
+    direct_now.start_denon_monitor(live_activity.wake_watcher)
+    start_activity_sync_worker()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     advertise_mdns()
+    uc_port = int(os.environ.get("UC_FIRETV_PORT") or "9095")
+    if uc_port > 0:
+        uc_firetv_integration.start_server(local_ip=local_ipv4(), log_fn=log)
     log(f"listening on {PORT}")
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        uc_firetv_integration.stop_server()
+        firetv_direct.get_controller().close()
+        direct_now.close_apple_tv_client()
 
 
 if __name__ == "__main__":

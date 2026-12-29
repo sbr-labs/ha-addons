@@ -1,5 +1,5 @@
 name: Living Room Remote
-version: "1.0.22"
+version: "1.1.0"
 slug: living_room_remote
 description: Primary home server for the Living Room phone page and the Universal Remote 3 app. Talks to the Remote 3 while it is awake, and uses Home Assistant and the dock assigned on the Remote 3 when it is asleep. Open Edit on the phone page to choose devices, buttons, and layout. A second home server on port 8793 can stay as the backup.
 url: https://github.com/sbr-labs/ha-addons
@@ -12,6 +12,10 @@ homeassistant_api: true
 map:
   - config:ro
 webui: http://[HOST]:[PORT:8793]/
+ingress: true
+ingress_port: 8793
+panel_icon: mdi:remote-tv
+panel_title: Living Room Remote
 options:
   remote_host: ""
   docks: []
@@ -33,8 +37,12 @@ options:
   panasonic3_remote: ""
   panasonic3_codeset: ""
   lights: ""
+  firetv_host: ""
+  uc_firetv_port: 9095
+  push_mode: direct
+  push_relay_url: "https://living-room-remote-push-relay.f5tq7wbz8x.workers.dev"
 schema:
-  remote_host: str
+  remote_host: str?
   docks:
     - str
   remote_mac: str?
@@ -55,3 +63,7 @@ schema:
   panasonic3_remote: str?
   panasonic3_codeset: str?
   lights: str?
+  firetv_host: str?
+  uc_firetv_port: port?
+  push_mode: list(direct|relay)?
+  push_relay_url: str?

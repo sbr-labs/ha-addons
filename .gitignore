@@ -6,3 +6,4 @@ __pycache__/
 apns.json
 live-activity.json
 AuthKey_*.p8
+.handoff.md

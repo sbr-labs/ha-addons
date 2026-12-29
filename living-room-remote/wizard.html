@@ -1,0 +1,773 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Living Room Remote — Setup Wizard</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #141923;
+    --panel-2: #1b2230;
+    --border: rgba(255,255,255,0.09);
+    --text: #f3f6fb;
+    --muted: #93a0b4;
+    --accent: #4c8dff;
+    --accent-2: #2f6fe8;
+    --ok: #2ecc71;
+    --warn: #f5b041;
+    --danger: #e74c3c;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(circle at top, #152036 0%, var(--bg) 55%);
+    color: var(--text);
+    min-height: 100vh;
+    padding: 18px 14px 48px;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 18px;
+  }
+  header h1 { font-size: 20px; margin: 0; font-weight: 700; letter-spacing: -0.01em; }
+  header .back {
+    color: var(--muted); text-decoration: none; font-size: 14px;
+    padding: 7px 12px; border-radius: 10px; background: var(--panel);
+    border: 1px solid var(--border);
+  }
+  header .back:hover { color: var(--text); }
+  .steps {
+    display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px;
+    margin-bottom: 20px;
+  }
+  .step-pill {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 8px; text-align: center;
+    font-size: 12px; color: var(--muted); cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .step-pill .num {
+    display: block; font-size: 14px; font-weight: 700; margin-bottom: 2px;
+    color: var(--text);
+  }
+  .step-pill.active {
+    background: rgba(76,141,255,0.16); border-color: var(--accent); color: var(--text);
+  }
+  .step-pill.done { border-color: rgba(46,204,113,0.45); }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 20px; margin-bottom: 16px;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.28);
+  }
+  .card h2 { margin: 0 0 6px; font-size: 18px; }
+  .card p.sub { margin: 0 0 16px; color: var(--muted); font-size: 14px; line-height: 1.45; }
+  .mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+  @media (max-width: 560px) {
+    .mode-grid { grid-template-columns: 1fr; }
+    .steps { grid-template-columns: repeat(5, 1fr); gap: 4px; }
+    .step-pill { padding: 8px 4px; font-size: 10px; }
+  }
+  .mode-opt {
+    background: var(--panel-2); border: 2px solid var(--border);
+    border-radius: 12px; padding: 14px; cursor: pointer; text-align: left;
+    color: var(--text); transition: border-color 0.15s;
+  }
+  .mode-opt.selected { border-color: var(--accent); background: rgba(76,141,255,0.12); }
+  .mode-opt strong { display: block; font-size: 15px; margin-bottom: 4px; }
+  .mode-opt span { font-size: 13px; color: var(--muted); line-height: 1.35; display: block; }
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 5px; }
+  input[type=text], select {
+    width: 100%; padding: 10px 12px; border-radius: 10px;
+    border: 1px solid var(--border); background: #0f141d; color: var(--text);
+    font-size: 14px; outline: none;
+  }
+  input[type=text]:focus, select:focus { border-color: var(--accent); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+  @media (max-width: 560px) { .row { grid-template-columns: 1fr; } }
+  .field { margin-bottom: 12px; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 10px 16px; border-radius: 10px; border: 1px solid transparent;
+    font-size: 14px; font-weight: 600; cursor: pointer;
+    background: var(--accent); color: #fff; transition: opacity 0.15s;
+  }
+  .btn:hover { background: var(--accent-2); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn.secondary { background: var(--panel-2); color: var(--text); border-color: var(--border); }
+  .btn.danger { background: rgba(231,76,60,0.16); color: #ff7b6d; border-color: rgba(231,76,60,0.35); }
+  .btn.small { padding: 7px 11px; font-size: 13px; }
+  .actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+  .list { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
+  .item {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px;
+  }
+  .item-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .item-main input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+  .item-title { font-weight: 600; font-size: 14px; }
+  .item-meta { font-size: 12px; color: var(--muted); }
+  .badge {
+    display: inline-block; padding: 3px 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; background: rgba(76,141,255,0.18); color: #9fc2ff;
+  }
+  .badge.ok { background: rgba(46,204,113,0.18); color: #7ef0a8; }
+  .badge.warn { background: rgba(245,176,65,0.18); color: #ffd082; }
+  .msg {
+    padding: 10px 12px; border-radius: 10px; font-size: 13px; margin: 10px 0;
+    background: var(--panel-2); border: 1px solid var(--border);
+  }
+  .msg.ok { border-color: rgba(46,204,113,0.4); color: #8af2b2; }
+  .msg.err { border-color: rgba(231,76,60,0.45); color: #ff9a8f; }
+  .msg.warn { border-color: rgba(245,176,65,0.45); color: #ffd082; }
+  .test-bar {
+    display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px;
+  }
+  .qr-box {
+    display: flex; flex-direction: column; align-items: center; gap: 12px;
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 14px; padding: 18px; margin: 14px 0;
+  }
+  .qr-frame {
+    width: 220px; height: 220px; background: #fff; border-radius: 12px;
+    padding: 10px; display: flex; align-items: center; justify-content: center;
+  }
+  .qr-frame svg { width: 100%; height: 100%; display: block; }
+  .code-pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 18px; font-weight: 700; letter-spacing: 0.08em;
+    padding: 8px 14px; border-radius: 10px; background: #0f141d;
+    border: 1px solid var(--border);
+  }
+  .hidden { display: none !important; }
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--border);
+    margin: 12px 0;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Living Room Remote Setup</h1>
+    <a class="back" href="./">Back to Remote</a>
+  </header>
+
+  <div class="steps" id="stepBar">
+    <div class="step-pill active" data-step="1"><span class="num">1</span>Mode</div>
+    <div class="step-pill" data-step="2"><span class="num">2</span>Devices</div>
+    <div class="step-pill" data-step="3"><span class="num">3</span>Pair</div>
+    <div class="step-pill" data-step="4"><span class="num">4</span>Activities</div>
+    <div class="step-pill" data-step="5"><span class="num">5</span>Phone QR</div>
+  </div>
+
+  <!-- STEP 1: Mode & Remote 3 -->
+  <section class="card" id="step1">
+    <h2>1. Choose your setup mode</h2>
+    <p class="sub">Living Room Remote works completely standalone, or synced two-way with an Unfolded Circle Remote 3.</p>
+
+    <div class="field">
+      <label for="roomName">Room name</label>
+      <input id="roomName" type="text" placeholder="Living Room" value="Living Room">
+    </div>
+
+    <div class="mode-grid">
+      <button type="button" class="mode-opt selected" id="optStandalone">
+        <strong>Standalone (No Remote 3)</strong>
+        <span>Control your TV, receiver, Fire TV, IR docks, and Home Assistant lights directly from your phone.</span>
+      </button>
+      <button type="button" class="mode-opt" id="optRemote3">
+        <strong>With Remote 3</strong>
+        <span>Keep activities synced two-way with your Unfolded Circle Remote 3 while still controlling devices directly.</span>
+      </button>
+    </div>
+
+    <div id="remote3Fields" class="hidden">
+      <div class="row">
+        <div>
+          <label for="r3Host">Remote 3 IP or hostname</label>
+          <input id="r3Host" type="text" placeholder="e.g. 192.168.1.50">
+        </div>
+        <div>
+          <label for="r3Mac">Remote 3 MAC (optional, for Wake-on-LAN)</label>
+          <input id="r3Mac" type="text" placeholder="AA:BB:CC:DD:EE:FF">
+        </div>
+      </div>
+      <button type="button" class="btn secondary small" id="btnTestR3">Test Remote 3 Connection</button>
+      <div id="r3Msg" class="msg hidden"></div>
+    </div>
+
+    <div class="actions">
+      <span></span>
+      <button type="button" class="btn" id="btnStep1Next">Continue to Devices</button>
+    </div>
+  </section>
+
+  <!-- STEP 2: Discover Devices -->
+  <section class="card hidden" id="step2">
+    <h2>2. Find your devices</h2>
+    <p class="sub">Scan your home network for Denon/HEOS receivers, LG webOS TVs, Fire TV sticks, IR docks, and Home Assistant entities — or add any device manually.</p>
+
+    <div class="actions" style="margin-top:0;margin-bottom:12px;">
+      <button type="button" class="btn" id="btnDiscover">Scan Network</button>
+      <span id="discoverStatus" class="item-meta"></span>
+    </div>
+
+    <div id="deviceList" class="list"></div>
+
+    <details style="margin-top:14px;">
+      <summary style="cursor:pointer;color:var(--accent);font-size:14px;font-weight:600;">+ Add a device manually</summary>
+      <div style="margin-top:12px;">
+        <div class="row">
+          <div>
+            <label for="manualDriver">Device type</label>
+            <select id="manualDriver">
+              <option value="denon">Denon / Marantz AVR</option>
+              <option value="lg_webos">LG webOS TV</option>
+              <option value="firetv">Amazon Fire TV</option>
+              <option value="dock_ir">IR Dock / HDMI Switch</option>
+              <option value="ha_entity">Home Assistant Entity</option>
+            </select>
+          </div>
+          <div>
+            <label for="manualName">Friendly name</label>
+            <input id="manualName" type="text" placeholder="e.g. Living Room TV">
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label for="manualHost">IP / Hostname (or HA entity_id)</label>
+            <input id="manualHost" type="text" placeholder="e.g. 192.168.1.40 or light.living_room">
+          </div>
+          <div style="display:flex;align-items:flex-end;">
+            <button type="button" class="btn secondary" id="btnAddManual" style="width:100%;">Add Device</button>
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <div class="actions">
+      <button type="button" class="btn secondary" data-goto="1">Back</button>
+      <button type="button" class="btn" id="btnStep2Next">Continue to Pairing</button>
+    </div>
+  </section>
+
+  <!-- STEP 3: Pair Devices -->
+  <section class="card hidden" id="step3">
+    <h2>3. Pair devices</h2>
+    <p class="sub">Complete on-screen PIN or approval prompts for devices that require pairing (such as Fire TV or LG webOS).</p>
+    <div id="pairList" class="list"></div>
+    <div class="actions">
+      <button type="button" class="btn secondary" data-goto="2">Back</button>
+      <button type="button" class="btn" id="btnStep3Next">Continue to Activities</button>
+    </div>
+  </section>
+
+  <!-- STEP 4: Activities, Volume & Test -->
+  <section class="card hidden" id="step4">
+    <h2>4. Activities, volume &amp; test</h2>
+    <p class="sub">Choose which device handles room volume, assign your activities, and test buttons right here.</p>
+
+    <div class="field">
+      <label for="volumeDevice">Room volume device</label>
+      <select id="volumeDevice"></select>
+    </div>
+
+    <h3 style="font-size:15px;margin:16px 0 8px;">Activities</h3>
+    <div id="activityList" class="list"></div>
+
+    <div class="row" style="margin-top:10px;">
+      <div>
+        <label for="newActName">New activity name</label>
+        <input id="newActName" type="text" placeholder="e.g. Watch Fire TV">
+      </div>
+      <div>
+        <label for="newActDevice">Primary device</label>
+        <select id="newActDevice"></select>
+      </div>
+    </div>
+    <button type="button" class="btn secondary small" id="btnAddActivity">+ Add Activity</button>
+
+    <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border);">
+      <strong style="font-size:14px;">Quick Test Buttons</strong>
+      <div class="test-bar">
+        <button type="button" class="btn secondary small" data-test="vol_down">Vol -</button>
+        <button type="button" class="btn secondary small" data-test="mute">Mute</button>
+        <button type="button" class="btn secondary small" data-test="vol_up">Vol +</button>
+        <button type="button" class="btn secondary small" data-test="up">Up</button>
+        <button type="button" class="btn secondary small" data-test="ok">OK</button>
+        <button type="button" class="btn secondary small" data-test="down">Down</button>
+        <button type="button" class="btn secondary small" data-test="home">Home</button>
+      </div>
+      <div id="testMsg" class="msg hidden"></div>
+    </div>
+
+    <div id="saveMsg" class="msg hidden"></div>
+
+    <div class="actions">
+      <button type="button" class="btn secondary" data-goto="3">Back</button>
+      <button type="button" class="btn" id="btnSaveRoom">Save &amp; Continue to Phone QR</button>
+    </div>
+  </section>
+
+  <!-- STEP 5: Pair Phone (QR Code) -->
+  <section class="card hidden" id="step5">
+    <h2>5. Pair your phone</h2>
+    <p class="sub">Open the Living Room Remote iOS app and scan this one-time QR code. Each phone gets its own private token stored in the iOS Keychain.</p>
+
+    <div id="graceBanner" class="msg warn hidden">
+      Legacy grace mode is active so your existing phone continues to work without interruption. Pair your phone below, then enable Strict Token Auth whenever you're ready.
+    </div>
+
+    <div class="actions" style="margin-top:0;">
+      <button type="button" class="btn" id="btnStartPair">Generate One-Time QR Code</button>
+      <span id="qrTimer" class="item-meta"></span>
+    </div>
+
+    <div id="qrBox" class="qr-box hidden">
+      <div class="qr-frame" id="qrFrame"></div>
+      <div class="code-pill" id="qrCodeText"></div>
+      <div class="item-meta" id="qrUrlHint"></div>
+    </div>
+
+    <div class="toggle-row">
+      <div>
+        <div class="item-title">Require phone token on API calls</div>
+        <div class="item-meta">Turn on once all your phones are paired.</div>
+      </div>
+      <input type="checkbox" id="chkRequireAuth" style="width:20px;height:20px;accent-color:var(--accent);">
+    </div>
+
+    <h3 style="font-size:15px;margin:16px 0 8px;">Paired phones</h3>
+    <div id="phonesList" class="list"></div>
+
+    <div class="actions">
+      <button type="button" class="btn secondary" data-goto="4">Back</button>
+      <a class="btn" href="./" style="text-decoration:none;">Finish &amp; Open Remote</a>
+    </div>
+  </section>
+</div>
+
+<script>
+(function () {
+  let currentStep = 1;
+  let roomConfig = { room_name: "Living Room", remote3: { enabled: false, host: "", mac: "" }, devices: [], activities: [], volume_device_id: "" };
+  let discovered = [];
+  let selectedDeviceIds = new Set();
+  let qrCountdown = null;
+
+  async function api(path, opts) {
+    const res = await fetch("./" + path.replace(/^\/+/, ""), Object.assign({
+      headers: { "Content-Type": "application/json" }
+    }, opts || {}));
+    return res.json();
+  }
+
+  function showStep(n) {
+    currentStep = n;
+    for (let i = 1; i <= 5; i++) {
+      document.getElementById("step" + i).classList.toggle("hidden", i !== n);
+    }
+    document.querySelectorAll(".step-pill").forEach(el => {
+      const s = Number(el.dataset.step);
+      el.classList.toggle("active", s === n);
+      el.classList.toggle("done", s < n);
+    });
+    if (n === 3) renderPairList();
+    if (n === 4) renderActivitiesStep();
+    if (n === 5) loadPhones();
+  }
+
+  document.querySelectorAll(".step-pill").forEach(el => {
+    el.addEventListener("click", () => showStep(Number(el.dataset.step)));
+  });
+  document.querySelectorAll("[data-goto]").forEach(el => {
+    el.addEventListener("click", () => showStep(Number(el.dataset.goto)));
+  });
+
+  function setMode(useR3) {
+    document.getElementById("optStandalone").classList.toggle("selected", !useR3);
+    document.getElementById("optRemote3").classList.toggle("selected", useR3);
+    document.getElementById("remote3Fields").classList.toggle("hidden", !useR3);
+    roomConfig.remote3 = roomConfig.remote3 || {};
+    roomConfig.remote3.enabled = useR3;
+  }
+
+  document.getElementById("optStandalone").addEventListener("click", () => setMode(false));
+  document.getElementById("optRemote3").addEventListener("click", () => setMode(true));
+
+  document.getElementById("btnTestR3").addEventListener("click", async () => {
+    const host = document.getElementById("r3Host").value.trim();
+    const box = document.getElementById("r3Msg");
+    box.className = "msg";
+    box.textContent = "Testing connection...";
+    box.classList.remove("hidden");
+    try {
+      const r = await api("api/wizard/test-remote", { method: "POST", body: JSON.stringify({ host }) });
+      if (r.ok) {
+        box.className = "msg ok";
+        box.textContent = "Connected to Remote 3 at " + host + ".";
+      } else {
+        box.className = "msg err";
+        box.textContent = r.error || "Could not connect.";
+      }
+    } catch (e) {
+      box.className = "msg err";
+      box.textContent = "Connection test failed.";
+    }
+  });
+
+  document.getElementById("btnStep1Next").addEventListener("click", async () => {
+    roomConfig.room_name = document.getElementById("roomName").value.trim() || "Living Room";
+    const useR3 = document.getElementById("optRemote3").classList.contains("selected");
+    const host = useR3 ? document.getElementById("r3Host").value.trim() : "";
+    const mac = useR3 ? document.getElementById("r3Mac").value.trim() : "";
+    roomConfig.remote3 = { enabled: useR3 && !!host, host, mac };
+    try {
+      await api("api/wizard/import-remote", { method: "POST", body: JSON.stringify({ host, mac }) });
+    } catch (_) {}
+    showStep(2);
+  });
+
+  function allKnownDevices() {
+    const map = new Map();
+    for (const d of (roomConfig.devices || [])) map.set(d.id, d);
+    for (const d of discovered) {
+      if (!map.has(d.id)) map.set(d.id, d);
+    }
+    return Array.from(map.values());
+  }
+
+  function renderDeviceList() {
+    const list = document.getElementById("deviceList");
+    const items = allKnownDevices();
+    if (!items.length) {
+      list.innerHTML = '<div class="item-meta">No devices yet. Click "Scan Network" or add one manually below.</div>';
+      return;
+    }
+    list.innerHTML = "";
+    for (const d of items) {
+      const checked = selectedDeviceIds.has(d.id);
+      const row = document.createElement("div");
+      row.className = "item";
+      row.innerHTML =
+        '<div class="item-main">' +
+          '<input type="checkbox" ' + (checked ? "checked" : "") + '>' +
+          '<div>' +
+            '<div class="item-title">' + escapeHtml(d.name || d.id) + '</div>' +
+            '<div class="item-meta">' + escapeHtml((d.type || d.driver || "") + (d.host ? " · " + d.host : "") + (d.entity_id ? " · " + d.entity_id : "")) + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<span class="badge">' + escapeHtml(d.type || d.driver || "device") + '</span>';
+      row.querySelector("input").addEventListener("change", (ev) => {
+        if (ev.target.checked) selectedDeviceIds.add(d.id);
+        else selectedDeviceIds.delete(d.id);
+      });
+      list.appendChild(row);
+    }
+  }
+
+  document.getElementById("btnDiscover").addEventListener("click", async () => {
+    const st = document.getElementById("discoverStatus");
+    st.textContent = "Scanning network...";
+    try {
+      const r = await api("api/drivers/discover", { method: "POST", body: JSON.stringify({ timeout: 2.5 }) });
+      const found = [];
+      const results = r.results || r.discovered || {};
+      if (Array.isArray(results)) {
+        for (const item of results) found.push(item);
+      } else {
+        for (const [drv, arr] of Object.entries(results)) {
+          for (const item of (arr || [])) {
+            const id = item.id || (drv + "_" + (item.host || item.entity_id || Math.random().toString(36).slice(2, 6)).replace(/[^a-zA-Z0-9_]/g, "_"));
+            found.push(Object.assign({ id, type: drv, name: item.name || item.host || id }, item));
+          }
+        }
+      }
+      discovered = found;
+      st.textContent = found.length ? ("Found " + found.length + " device(s).") : "No devices auto-discovered — add one manually below.";
+      renderDeviceList();
+    } catch (e) {
+      st.textContent = "Scan failed — you can still add devices manually.";
+    }
+  });
+
+  document.getElementById("btnAddManual").addEventListener("click", () => {
+    const drv = document.getElementById("manualDriver").value;
+    const name = document.getElementById("manualName").value.trim() || drv.toUpperCase();
+    const hostVal = document.getElementById("manualHost").value.trim();
+    if (!hostVal) return;
+    const id = drv + "_" + hostVal.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    const dev = drv === "ha_entity"
+      ? { id, type: drv, name, entity_id: hostVal }
+      : { id, type: drv, name, host: hostVal };
+    discovered.push(dev);
+    selectedDeviceIds.add(id);
+    document.getElementById("manualName").value = "";
+    document.getElementById("manualHost").value = "";
+    renderDeviceList();
+  });
+
+  document.getElementById("btnStep2Next").addEventListener("click", () => {
+    roomConfig.devices = allKnownDevices().filter(d => selectedDeviceIds.has(d.id));
+    showStep(3);
+  });
+
+  function renderPairList() {
+    const list = document.getElementById("pairList");
+    const pairable = (roomConfig.devices || []).filter(d => ["firetv", "lg_webos", "dock_ir"].includes(d.type));
+    if (!pairable.length) {
+      list.innerHTML = '<div class="msg ok">All selected devices are ready — no extra pairing needed.</div>';
+      return;
+    }
+    list.innerHTML = "";
+    for (const d of pairable) {
+      const box = document.createElement("div");
+      box.className = "item";
+      box.style.flexDirection = "column";
+      box.style.alignItems = "stretch";
+      if (d.type === "firetv") {
+        box.innerHTML =
+          '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+            '<div><div class="item-title">' + escapeHtml(d.name) + '</div><div class="item-meta">Fire TV · ' + escapeHtml(d.host || "") + '</div></div>' +
+            '<button type="button" class="btn secondary small" data-action="start">Send PIN to TV</button>' +
+          '</div>' +
+          '<div class="row" style="margin:8px 0 0;">' +
+            '<input type="text" placeholder="Enter 4-digit PIN from TV" data-pin>' +
+            '<button type="button" class="btn small" data-action="confirm">Confirm PIN</button>' +
+          '</div>' +
+          '<div class="item-meta" data-status></div>';
+        box.querySelector('[data-action="start"]').addEventListener("click", async () => {
+          const st = box.querySelector("[data-status]");
+          st.textContent = "Requesting PIN on Fire TV...";
+          const r = await api("api/drivers/pair", { method: "POST", body: JSON.stringify({ driver: "firetv", device_id: d.id, host: d.host, step: "start" }) });
+          st.textContent = r.ok ? "Check your TV screen for the 4-digit PIN." : (r.error || "Could not request PIN.");
+        });
+        box.querySelector('[data-action="confirm"]').addEventListener("click", async () => {
+          const pin = box.querySelector("[data-pin]").value.trim();
+          const st = box.querySelector("[data-status]");
+          st.textContent = "Confirming PIN...";
+          const r = await api("api/drivers/pair", { method: "POST", body: JSON.stringify({ driver: "firetv", device_id: d.id, host: d.host, step: "confirm", pin }) });
+          st.textContent = r.ok ? "Paired!" : (r.error || "PIN rejected.");
+        });
+      } else {
+        box.innerHTML =
+          '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+            '<div><div class="item-title">' + escapeHtml(d.name) + '</div><div class="item-meta">' + escapeHtml(d.type + " · " + (d.host || "")) + '</div></div>' +
+            '<button type="button" class="btn secondary small" data-action="pair">Pair / Test</button>' +
+          '</div>' +
+          '<div class="item-meta" data-status></div>';
+        box.querySelector('[data-action="pair"]').addEventListener("click", async () => {
+          const st = box.querySelector("[data-status]");
+          st.textContent = "Pairing...";
+          const r = await api("api/drivers/pair", { method: "POST", body: JSON.stringify({ driver: d.type, device_id: d.id, host: d.host }) });
+          st.textContent = r.ok ? "Ready!" : (r.error || "Check your TV screen and try again.");
+        });
+      }
+      list.appendChild(box);
+    }
+  }
+
+  document.getElementById("btnStep3Next").addEventListener("click", () => showStep(4));
+
+  function renderActivitiesStep() {
+    const devs = roomConfig.devices || [];
+    const volSel = document.getElementById("volumeDevice");
+    volSel.innerHTML = '<option value="">None / Auto</option>';
+    for (const d of devs) {
+      const opt = document.createElement("option");
+      opt.value = d.id;
+      opt.textContent = d.name + " (" + d.type + ")";
+      if (d.id === roomConfig.volume_device_id) opt.selected = true;
+      volSel.appendChild(opt);
+    }
+    const actSel = document.getElementById("newActDevice");
+    actSel.innerHTML = "";
+    for (const d of devs) {
+      const opt = document.createElement("option");
+      opt.value = d.id;
+      opt.textContent = d.name;
+      actSel.appendChild(opt);
+    }
+    if (!devs.length) {
+      actSel.innerHTML = '<option value="">No devices added yet</option>';
+    }
+    renderActivityList();
+  }
+
+  function renderActivityList() {
+    const list = document.getElementById("activityList");
+    const acts = roomConfig.activities || [];
+    if (!acts.length) {
+      list.innerHTML = '<div class="item-meta">No activities yet — add one below.</div>';
+      return;
+    }
+    list.innerHTML = "";
+    acts.forEach((a, idx) => {
+      const row = document.createElement("div");
+      row.className = "item";
+      row.innerHTML =
+        '<div><div class="item-title">' + escapeHtml(a.name || a.id) + '</div>' +
+        '<div class="item-meta">Device: ' + escapeHtml(a.device_id || a.primary_device_id || "none") + '</div></div>' +
+        '<button type="button" class="btn danger small">Remove</button>';
+      row.querySelector("button").addEventListener("click", () => {
+        roomConfig.activities.splice(idx, 1);
+        renderActivityList();
+      });
+      list.appendChild(row);
+    });
+  }
+
+  document.getElementById("btnAddActivity").addEventListener("click", () => {
+    const name = document.getElementById("newActName").value.trim();
+    const deviceId = document.getElementById("newActDevice").value;
+    if (!name) return;
+    const id = "act_" + name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    roomConfig.activities = roomConfig.activities || [];
+    roomConfig.activities.push({ id, name, device_id: deviceId });
+    document.getElementById("newActName").value = "";
+    renderActivityList();
+  });
+
+  document.querySelectorAll("[data-test]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const cmd = btn.dataset.test;
+      const box = document.getElementById("testMsg");
+      const volId = document.getElementById("volumeDevice").value;
+      const targetId = ["vol_up", "vol_down", "mute"].includes(cmd)
+        ? (volId || (roomConfig.devices[0] && roomConfig.devices[0].id) || "")
+        : ((roomConfig.devices[0] && roomConfig.devices[0].id) || "");
+      box.className = "msg";
+      box.classList.remove("hidden");
+      if (!targetId) {
+        box.className = "msg warn";
+        box.textContent = "Add at least one device first to test buttons.";
+        return;
+      }
+      box.textContent = "Sending " + cmd + "...";
+      try {
+        const r = await api("api/devices/command", {
+          method: "POST",
+          body: JSON.stringify({ device_id: targetId, command: cmd })
+        });
+        box.className = r.ok ? "msg ok" : "msg err";
+        box.textContent = r.ok ? ("Sent " + cmd + " to " + targetId + ".") : (r.error || "Device did not accept command.");
+      } catch (e) {
+        box.className = "msg err";
+        box.textContent = "Test request failed.";
+      }
+    });
+  });
+
+  document.getElementById("btnSaveRoom").addEventListener("click", async () => {
+    roomConfig.volume_device_id = document.getElementById("volumeDevice").value || "";
+    const msg = document.getElementById("saveMsg");
+    msg.className = "msg";
+    msg.textContent = "Saving room configuration...";
+    msg.classList.remove("hidden");
+    try {
+      const r = await api("api/room-config", { method: "POST", body: JSON.stringify(roomConfig) });
+      if (r.ok) {
+        msg.className = "msg ok";
+        msg.textContent = "Room configuration saved!";
+        setTimeout(() => showStep(5), 300);
+      } else {
+        msg.className = "msg err";
+        msg.textContent = r.error || "Failed to save.";
+      }
+    } catch (e) {
+      msg.className = "msg err";
+      msg.textContent = "Failed to save room configuration.";
+    }
+  });
+
+  document.getElementById("btnStartPair").addEventListener("click", async () => {
+    const r = await api("api/pair/start", {
+      method: "POST",
+      body: JSON.stringify({ room_name: roomConfig.room_name || "Living Room" })
+    });
+    if (!r.ok) return;
+    document.getElementById("qrFrame").innerHTML = r.qr_svg;
+    document.getElementById("qrCodeText").textContent = r.code;
+    document.getElementById("qrUrlHint").textContent = "One-time code · expires in " + r.ttl + "s";
+    document.getElementById("qrBox").classList.remove("hidden");
+    if (qrCountdown) clearInterval(qrCountdown);
+    const endAt = r.expires_at * 1000;
+    const timerEl = document.getElementById("qrTimer");
+    const tick = () => {
+      const rem = Math.max(0, Math.round((endAt - Date.now()) / 1000));
+      timerEl.textContent = rem > 0 ? ("Expires in " + rem + "s") : "Expired — generate a new QR";
+      if (rem <= 0 && qrCountdown) { clearInterval(qrCountdown); qrCountdown = null; }
+    };
+    tick();
+    qrCountdown = setInterval(tick, 1000);
+  });
+
+  async function loadPhones() {
+    try {
+      const r = await api("api/pair/phones");
+      document.getElementById("chkRequireAuth").checked = !!r.require_auth;
+      document.getElementById("graceBanner").classList.toggle("hidden", !r.grace_mode);
+      const list = document.getElementById("phonesList");
+      const phones = (r.phones || []).filter(p => !p.revoked);
+      if (!phones.length) {
+        list.innerHTML = '<div class="item-meta">No paired phones yet. Generate a QR code above and scan it from the iOS app.</div>';
+        return;
+      }
+      list.innerHTML = "";
+      for (const p of phones) {
+        const row = document.createElement("div");
+        row.className = "item";
+        const seen = p.last_seen_at ? new Date(p.last_seen_at * 1000).toLocaleString() : "never";
+        row.innerHTML =
+          '<div><div class="item-title">' + escapeHtml(p.name) + '</div>' +
+          '<div class="item-meta">Token ' + escapeHtml(p.token_prefix) + '… · Last seen ' + escapeHtml(seen) + '</div></div>' +
+          '<button type="button" class="btn danger small">Revoke</button>';
+        row.querySelector("button").addEventListener("click", async () => {
+          await api("api/pair/revoke", { method: "POST", body: JSON.stringify({ phone_id: p.id }) });
+          loadPhones();
+        });
+        list.appendChild(row);
+      }
+    } catch (_) {}
+  }
+
+  document.getElementById("chkRequireAuth").addEventListener("change", async (ev) => {
+    await api("api/pair/settings", { method: "POST", body: JSON.stringify({ require_auth: ev.target.checked }) });
+    loadPhones();
+  });
+
+  function escapeHtml(s) {
+    return String(s || "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  async function init() {
+    try {
+      const r = await api("api/room-config");
+      if (r.ok && r.config) {
+        roomConfig = Object.assign(roomConfig, r.config);
+        document.getElementById("roomName").value = roomConfig.room_name || "Living Room";
+        const r3 = roomConfig.remote3 || {};
+        setMode(!!r3.enabled);
+        document.getElementById("r3Host").value = r3.host || "";
+        document.getElementById("r3Mac").value = r3.mac || "";
+        for (const d of (roomConfig.devices || [])) selectedDeviceIds.add(d.id);
+        renderDeviceList();
+      }
+    } catch (_) {}
+  }
+  init().then(() => {
+    const qs = new URLSearchParams(location.search);
+    const s = Number(qs.get("step") || 0);
+    if (s >= 1 && s <= 5) showStep(s);
+    if (s === 5 && qs.get("qr") === "1") document.getElementById("btnStartPair").click();
+  });
+})();
+</script>
+</body>
+</html>

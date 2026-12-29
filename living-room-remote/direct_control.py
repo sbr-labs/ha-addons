@@ -58,6 +58,8 @@ DENON_INPUTS = {
     "sky": "SIMPLAY",
     "playstation": "SIGAME",
     "tv": "SITV",
+    "8k": "SI8K",
+    "mac_pro": "SI8K",
 }
 
 

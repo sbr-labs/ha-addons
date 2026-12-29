@@ -66,7 +66,7 @@
     <h1>Living room</h1>
     <div class="headerMeta">
       <div id="status">Checking…</div>
-      <a id="editLink" href="/edit">Edit</a>
+      <a id="wizardLink" href="./wizard">Setup</a> <a id="editLink" href="./edit">Edit</a>
     </div>
   </header>
   <main id="remote">
@@ -164,22 +164,22 @@
     }
 
     async function sendButton(button) {
-      const result = await api('/api/button', {button});
+      const result = await api('./api/button', {button});
       show(result.ok ? ('Sent ' + button) : (result.error || 'Button failed'));
     }
 
     async function sendFallback(action) {
-      const result = await api('/api/fallback', {action});
+      const result = await api('./api/fallback', {action});
       show(result.ok ? 'Fallback command sent' : (result.error || 'Fallback failed'));
     }
 
     async function sendSky(command) {
-      const result = await api('/api/fallback', {action: 'sky', command});
+      const result = await api('./api/fallback', {action: 'sky', command});
       show(result.ok ? 'Sky command sent' : (result.error || 'Sky failed'));
     }
 
     async function sendApple(command) {
-      const result = await api('/api/fallback', {action: 'appletv', command});
+      const result = await api('./api/fallback', {action: 'appletv', command});
       show(result.ok ? 'Apple TV command sent' : (result.error || 'Apple TV failed'));
     }
 
@@ -213,7 +213,7 @@
       btn.textContent = item.label;
       if (item.artwork) {
         const image = document.createElement('img');
-        image.src = '/api/artwork?id=' + encodeURIComponent(item.artwork);
+        image.src = './api/artwork?id=' + encodeURIComponent(item.artwork);
         image.alt = '';
         image.style.width = '28px';
         image.style.height = '28px';
@@ -290,7 +290,7 @@
       });
       document.querySelectorAll('#moreButtons [data-ir]').forEach(btn => {
         btn.onclick = async () => {
-          const result = await api('/api/ir', {command: btn.dataset.ir, path: btn.dataset.path});
+          const result = await api('./api/ir', {command: btn.dataset.ir, path: btn.dataset.path});
           show(result.note || result.error || (result.ok ? 'Blu Ray command sent' : 'IR failed'));
         };
       });
@@ -333,7 +333,7 @@
         const btn = document.createElement('button');
         btn.textContent = light.state ? (light.label + ' ' + light.state) : light.label;
         if (light.wide) btn.style.gridColumn = '1 / -1';
-        btn.onclick = async () => { await api('/api/fallback', {action: 'light', entity: light.id}); refresh(); };
+        btn.onclick = async () => { await api('./api/fallback', {action: 'light', entity: light.id}); refresh(); };
         lightsEl.appendChild(btn);
       });
       const devices = data.devices || {};
@@ -350,7 +350,7 @@
 
     async function loadControls(entityId) {
       loadedEntity = entityId;
-      const data = await api('/api/controls?entity_id=' + encodeURIComponent(entityId));
+      const data = await api('./api/controls?entity_id=' + encodeURIComponent(entityId));
       if (!data || data.ok === false) {
         show((data && data.error) || 'Activity controls did not load.');
         return;
@@ -452,7 +452,7 @@
       });
       slider.addEventListener('change', async () => {
         seekDragging = false;
-        const result = await api('/api/seek', {entity_id: activityEl.value, position: Number(slider.value)});
+        const result = await api('./api/seek', {entity_id: activityEl.value, position: Number(slider.value)});
         show(result.ok ? ('Seek ' + clock(slider.value)) : (result.error || 'Seek failed'));
         syncSeek();
       });
@@ -489,7 +489,7 @@
       if (seekDragging || !loadedEntity) return;
       if (currentActivityId && loadedEntity !== currentActivityId) return;
       try {
-        const data = await api('/api/now');
+        const data = await api('./api/now');
         const playing = (data && data.now_playing) || {};
         if (!playing.seek || !playing.duration) return;
         rememberSeek(playing);
@@ -501,30 +501,30 @@
 
     function bindControl(btn, item) {
       bindPress(btn, async () => {
-        const result = await api('/api/control', {entity_id: activityEl.value, control: item.id});
+        const result = await api('./api/control', {entity_id: activityEl.value, control: item.id});
         show(result.ok ? ('Sent ' + item.label) : (result.error || 'Control failed'));
       }, !!item.repeat);
     }
 
     async function refresh() {
-      render(await api('/api/status'));
+      render(await api('./api/status'));
     }
 
     document.querySelectorAll('button[data-btn]').forEach(btn => {
       bindPress(btn, () => sendButton(btn.dataset.btn), btn.dataset.hold === 'btn' || btn.dataset.hold === 'vol');
     });
     async function sendScreen(action) {
-      const result = await api('/api/screen', {action});
+      const result = await api('./api/screen', {action});
       show(result.ok ? ('Screen ' + action) : (result.error || 'Screen failed'));
     }
     document.getElementById('screenOn').onclick = () => sendScreen('on');
     document.getElementById('screenOff').onclick = () => sendScreen('off');
     document.getElementById('power').onclick = async () => {
-      const result = await api('/api/power', {});
+      const result = await api('./api/power', {});
       show(result.ok ? ('Power off ' + (result.activity || '')) : (result.error || 'Power failed'));
       refresh();
     };
-    document.getElementById('wake').onclick = async () => { await api('/api/wake', {}); show('Wake packet sent'); };
+    document.getElementById('wake').onclick = async () => { await api('./api/wake', {}); show('Wake packet sent'); };
     activityEl.onchange = async () => {
       const entityId = activityEl.value;
       const chosen = (activityEl.selectedOptions[0] || {}).textContent || entityId;
@@ -537,7 +537,7 @@
       const entityId = activityEl.value;
       const chosen = (activityEl.selectedOptions[0] || {}).textContent || entityId;
       if (!entityId) return;
-      const result = await api('/api/activity', {entity_id: entityId});
+      const result = await api('./api/activity', {entity_id: entityId});
       show(result.ok ? ('Started ' + chosen) : (result.error || (result.blocked || []).join(' ') || 'Activity did not start'));
       if (result.ok) chosenByUser = false;
       refresh();

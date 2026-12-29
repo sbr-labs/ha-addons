@@ -1,5 +1,9 @@
 # Living Room Remote add-on
 
+[![Add repository to my Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fsbr-labs%2Fha-addons)
+
+Works standalone (no Remote 3 required) or alongside an Unfolded Circle Remote 3, with direct device drivers for Denon/HEOS, LG webOS, Amazon Fire TV, IR via Dock, and generic Home Assistant entities. Opens directly in the Home Assistant sidebar.
+
 Primary home server for the Living Room phone page and the Universal Remote 3 app.
 
 The page and the app talk to this add-on. They do not call the Remote 3. This add-on talks to the Remote 3 while it is awake. When the remote is asleep or flat, it still shows the last activity and the saved buttons, and it can send some fallback commands through Home Assistant or the dock assigned on the Remote 3.
@@ -24,7 +28,14 @@ Set the Remote 3 address and each dock address in the add-on Configuration tab. 
 
 On the home Wi-Fi, open `http://<home-assistant-lan-ip>:8793`.
 
-## Setup
+## Setup Wizard & Phone Pairing
+
+1. Install and start the add-on, then open **Living Room Remote** in the Home Assistant sidebar (or `http://<home-assistant-lan-ip>:8793/wizard`).
+2. Follow the 5-step **Setup Wizard** to pick your devices (works standalone without a Remote 3, or alongside an Unfolded Circle Remote 3).
+3. Scan the one-time **QR code** from the companion iOS app to pair your phone with a per-device token.
+4. For lock-screen Live Activity updates without your own Apple Developer key, set `push_mode: relay` in the Configuration tab (the default public relay URL is pre-filled, or deploy your own from `push-relay/`).
+
+## Manual Setup & Legacy Configuration
 
 1. Install the add-on and set the Remote 3 address on the Configuration tab.
 2. Leave the device fields blank to use the common defaults: LG or webOS television, Denon receiver, Sky Q, Apple TV, PlayStation, and Blu-ray, when those Home Assistant items can be recognised by name.

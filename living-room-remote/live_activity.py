@@ -28,9 +28,18 @@ JWT_TTL = 50 * 60
 
 _lock = threading.Lock()
 _watch_started = False
+_watch_wake = threading.Event()
 _jwt_cache = {"token": "", "made": 0.0, "stamp": ""}
 _last_push = {}
+_last_push_at = 0.0
+_pushed_tokens = set()
+_last_start_push_at = 0.0
+_last_end_push_at = 0.0
 _logged_missing_push = False
+MIN_PUSH_INTERVAL = 1.0
+START_PUSH_COOLDOWN = 600
+END_PUSH_COOLDOWN = 60
+ACTIVITY_MAX_AGE = 7 * 3600 + 45 * 60
 
 
 def _data_dir():
@@ -84,37 +93,49 @@ def load_tokens():
     stored = _read_json(tokens_path(), {})
     if not isinstance(stored, dict):
         stored = {}
+    update = normalize_token(stored.get("update"))
+    started_at = int(stored.get("update_started_at") or 0)
+    if update and not started_at:
+        started_at = int(stored.get("updated_at") or 0)
     return {
-        "update": normalize_token(stored.get("update")),
+        "update": update,
+        "start": normalize_token(stored.get("start")),
         "device": normalize_token(stored.get("device")),
         "sandbox": bool(stored.get("sandbox")),
+        "update_started_at": started_at if update else 0,
     }
 
 
 def save_token(kind, token, sandbox=None):
     kind = str(kind or "").strip().lower()
-    if kind not in ("update", "device"):
+    if kind not in ("update", "start", "device"):
         return False
     token = normalize_token(token)
     if not token:
         return False
+    now = int(time.time())
     with _lock:
         stored = load_tokens()
+        prev_update = stored.get("update")
         stored[kind] = token
+        if kind == "update" and (token != prev_update or not stored.get("update_started_at")):
+            stored["update_started_at"] = now
         if sandbox is not None:
             stored["sandbox"] = bool(sandbox)
-        stored["updated_at"] = int(time.time())
+        stored["updated_at"] = now
         _write_private(tokens_path(), stored)
     return True
 
 
 def clear_token(kind):
     kind = str(kind or "").strip().lower()
-    if kind not in ("update", "device"):
+    if kind not in ("update", "start", "device"):
         return
     with _lock:
         stored = load_tokens()
         stored[kind] = ""
+        if kind == "update":
+            stored["update_started_at"] = 0
         _write_private(tokens_path(), stored)
 
 
@@ -123,8 +144,10 @@ def public_status():
     return {
         "ok": True,
         "registered": bool(stored.get("update")),
+        "push_to_start": bool(stored.get("start")),
         "artwork_wake": bool(stored.get("device")),
         "push_ready": push_ready(),
+        "push_mode": push_mode(),
     }
 
 
@@ -159,7 +182,92 @@ def load_push_config():
     return None
 
 
+
+def relay_creds_path():
+    return _data_dir() / "push-relay.json"
+
+
+def push_mode():
+    mode = (os.environ.get("PUSH_MODE") or "direct").strip().lower()
+    return "relay" if mode == "relay" else "direct"
+
+
+def relay_url():
+    return (os.environ.get("PUSH_RELAY_URL") or "").strip().rstrip("/")
+
+
+def relay_mode_enabled():
+    return push_mode() == "relay" and bool(relay_url())
+
+
+def load_relay_creds():
+    raw = _read_json(relay_creds_path(), {})
+    if isinstance(raw, dict) and raw.get("install_id") and raw.get("install_secret"):
+        if raw.get("relay_url", "").rstrip("/") == relay_url():
+            return raw
+    return None
+
+
+def ensure_relay_creds():
+    url = relay_url()
+    if not url:
+        return None
+    existing = load_relay_creds()
+    if existing:
+        return existing
+    status, body = _curl_post(
+        f"{url}/v1/register",
+        {"content-type": "application/json"},
+        json.dumps({"client": "living-room-remote-addon"}),
+    )
+    if status != 200:
+        log(f"push relay registration failed ({status})")
+        return None
+    try:
+        parsed = json.loads(body or "{}")
+    except Exception:
+        return None
+    install_id = str(parsed.get("install_id") or "").strip()
+    install_secret = str(parsed.get("install_secret") or "").strip()
+    if not install_id or not install_secret:
+        return None
+    creds = {
+        "relay_url": url,
+        "install_id": install_id,
+        "install_secret": install_secret,
+        "registered_at": int(time.time()),
+    }
+    _write_private(relay_creds_path(), creds)
+    return creds
+
+
+def send_via_relay(token, payload, push_type, topic, priority, sandbox):
+    creds = ensure_relay_creds()
+    if not creds:
+        return 0
+    url = f"{creds['relay_url']}/v1/push"
+    body = json.dumps({
+        "token": token,
+        "payload": payload,
+        "push_type": push_type,
+        "priority": int(priority),
+        "sandbox": bool(sandbox),
+    }, separators=(",", ":"))
+    headers = {
+        "authorization": f"Bearer {creds['install_secret']}",
+        "x-install-id": creds["install_id"],
+        "content-type": "application/json",
+    }
+    status, _resp = _curl_post(url, headers, body)
+    if status == 410:
+        log("live activity push token expired (relay)")
+    elif status and status != 200:
+        log(f"live activity relay push failed ({status})")
+    return status
+
 def push_ready():
+    if relay_mode_enabled():
+        return True
     return load_push_config() is not None
 
 
@@ -227,8 +335,8 @@ def content_state_from_now(now):
     except (TypeError, ValueError):
         position = None
     media_state = str(playing.get("media_state") or "").upper()
-    has_timeline = duration > 0 and position is not None and media_state in {"PLAYING", "PLAY", "PAUSED", "PAUSE"}
-    media_playing = media_state in {"PLAYING", "PLAY"}
+    has_timeline = duration > 0 and position is not None and media_state in {"PLAYING", "PLAY", "TRANSITIONING", "PAUSED", "PAUSE"}
+    media_playing = media_state in {"PLAYING", "PLAY", "TRANSITIONING"}
     artwork = str(playing.get("artwork") or now.get("artwork") or "")
     return {
         "activity": activity or "On",
@@ -239,7 +347,7 @@ def content_state_from_now(now):
         "position": position if has_timeline else None,
         "duration": duration if has_timeline else None,
         "playing": media_playing if has_timeline else None,
-        "progressAnchor": apple_reference_seconds() if has_timeline else None,
+        "progressAnchor": apple_reference_seconds() if (has_timeline and media_playing) else None,
     }
 
 
@@ -248,7 +356,7 @@ def stale_after(state):
     position = state.get("position") or 0
     if state.get("playing") is True and duration:
         return max(30, float(duration) - float(position) + 30)
-    return 90
+    return 3600
 
 
 def update_payload(state, unix_time=None):
@@ -259,6 +367,39 @@ def update_payload(state, unix_time=None):
             "event": "update",
             "content-state": state,
             "stale-date": now + int(stale_after(state)),
+        }
+    }
+
+
+def start_payload(state, unix_time=None):
+    now = int(unix_time if unix_time is not None else time.time())
+    # Apple's push-to-start parser is stricter than update: drop null optional
+    # fields, and include the alert block that a start event requires.
+    # No sound, so a morning restart stays silent.
+    clean_state = {k: v for k, v in (state or {}).items() if v is not None}
+    title = clean_state.get("activity") or "Living Room Remote"
+    body = clean_state.get("programme") or clean_state.get("channel") or "Now playing"
+    return {
+        "aps": {
+            "timestamp": now,
+            "event": "start",
+            "attributes-type": "NowPlayingAttributes",
+            "attributes": {"name": "Universal Remote 3"},
+            "content-state": clean_state,
+            "stale-date": now + int(stale_after(clean_state)),
+            "alert": {"title": title, "body": body},
+        }
+    }
+
+
+def end_payload(state, unix_time=None):
+    now = int(unix_time if unix_time is not None else time.time())
+    return {
+        "aps": {
+            "timestamp": now,
+            "event": "end",
+            "dismissal-date": now,
+            "content-state": state,
         }
     }
 
@@ -284,19 +425,32 @@ def visible_key(state, now=None):
     }
 
 
-def needs_push(previous, state, now=None):
+def changed_fields(previous, state, now=None):
     now = now if now is not None else time.time()
     current = visible_key(state, now)
     if not previous:
-        return True
+        return ["initial"]
+    changed = []
     for field in ("activity", "channel", "programme", "volume", "artworkName", "playing", "duration", "paused_position"):
         if previous.get(field) != current.get(field):
-            return True
-    if state.get("playing") is True and previous.get("seen_position") is not None and state.get("position") is not None:
-        expected = float(previous["seen_position"]) + max(0.0, now - float(previous.get("seen_at") or now))
-        if abs(float(state["position"]) - expected) > 2.5:
-            return True
-    return False
+            changed.append(field)
+    if (
+        not changed
+        and state.get("playing") is True
+        and previous.get("seen_position") is not None
+        and state.get("position") is not None
+    ):
+        prev_pos = float(previous["seen_position"])
+        cur_pos = float(state["position"])
+        if abs(cur_pos - prev_pos) >= 0.5:
+            expected = prev_pos + max(0.0, now - float(previous.get("seen_at") or now))
+            if abs(cur_pos - expected) > 2.5:
+                changed.append("seek")
+    return changed
+
+
+def needs_push(previous, state, now=None):
+    return bool(changed_fields(previous, state, now=now))
 
 
 def _host(sandbox):
@@ -339,6 +493,11 @@ def _curl_post(url, headers, body):
 
 
 def send_apns(token, payload, push_type, topic, priority, sandbox):
+    token = normalize_token(token)
+    if not token:
+        return 0
+    if relay_mode_enabled():
+        return send_via_relay(token, payload, push_type, topic, priority, sandbox)
     config = load_push_config()
     if not config:
         return 0
@@ -364,13 +523,40 @@ def send_apns(token, payload, push_type, topic, priority, sandbox):
     return status
 
 
-def push_state(state, artwork_changed=False):
+def _try_push_to_start(state, stored, config, topic, sandbox, force=False):
+    global _last_start_push_at
+    start_token = stored.get("start")
+    if not start_token or state.get("activity") == "Off":
+        return False
+    now = time.time()
+    if not force and (now - _last_start_push_at) < START_PUSH_COOLDOWN:
+        return False
+    status = send_apns(
+        start_token,
+        start_payload(state),
+        "liveactivity",
+        topic + ".push-type.liveactivity",
+        10,
+        sandbox,
+    )
+    if status == 200:
+        _last_start_push_at = now
+        log("live activity push-to-start sent (200)")
+        return True
+    if status == 410:
+        clear_token("start")
+    return False
+
+
+def push_state(state, artwork_changed=False, force=False, priority=10, reason=""):
     stored = load_tokens()
     config = load_push_config()
-    if not config or not stored.get("update"):
+    if not config or (not stored.get("update") and not stored.get("start")):
         return False
     sandbox = bool(stored.get("sandbox") or config.get("sandbox"))
     topic = config.get("bundle_id") or BUNDLE_ID
+    if not stored.get("update"):
+        return _try_push_to_start(state, stored, config, topic, sandbox, force=force)
     if artwork_changed and stored.get("device"):
         send_apns(
             stored["device"],
@@ -385,42 +571,129 @@ def push_state(state, artwork_changed=False):
         update_payload(state),
         "liveactivity",
         topic + ".push-type.liveactivity",
-        10,
+        priority,
         sandbox,
     )
-    if status == 410:
+    if status == 200:
+        _pushed_tokens.add(stored["update"])
+        if len(_pushed_tokens) > 32:
+            _pushed_tokens.clear()
+            _pushed_tokens.add(stored["update"])
+        label = f" [{reason}]" if reason else ""
+        log(f"live activity push sent (200){label}")
+    elif status == 410:
         clear_token("update")
-        return False
+        return _try_push_to_start(state, stored, config, topic, sandbox, force=False)
     return status == 200
 
 
-def publish_now(now, force=False):
-    global _last_push
-    state = content_state_from_now(now)
-    previous = _last_push
-    artwork_changed = bool(previous) and previous.get("artworkName") != state.get("artworkName")
-    if not force and not needs_push(previous, state):
-        if state.get("playing") is True and state.get("position") is not None:
-            _last_push = visible_key(state)
+def activity_needs_rotation(stored, now=None):
+    if not stored or not stored.get("update"):
         return False
-    sent = push_state(state, artwork_changed=artwork_changed)
-    _last_push = visible_key(state)
+    started_at = int(stored.get("update_started_at") or 0)
+    if started_at <= 0:
+        return False
+    now = time.time() if now is None else float(now)
+    return (now - started_at) >= ACTIVITY_MAX_AGE
+
+
+def rotate_if_needed(state, now=None):
+    global _last_end_push_at
+    now = time.time() if now is None else float(now)
+    stored = load_tokens()
+    if not activity_needs_rotation(stored, now=now):
+        return False
+    config = load_push_config()
+    if not config and not relay_mode_enabled():
+        return False
+    config = config or {"bundle_id": BUNDLE_ID, "sandbox": False}
+    if (now - _last_end_push_at) < END_PUSH_COOLDOWN:
+        return False
+    sandbox = bool(stored.get("sandbox") or config.get("sandbox"))
+    topic = config.get("bundle_id") or BUNDLE_ID
+    status = send_apns(
+        stored["update"],
+        end_payload(state, unix_time=int(now)),
+        "liveactivity",
+        topic + ".push-type.liveactivity",
+        10,
+        sandbox,
+    )
+    _last_end_push_at = now
+    if status in (200, 410):
+        clear_token("update")
+        if status == 200:
+            log("live activity ended before 8h limit (200)")
+        else:
+            log("live activity already expired before 8h rotation (410)")
+        if state.get("activity") != "Off":
+            _try_push_to_start(state, load_tokens(), config, topic, sandbox, force=False)
+        return True
+    return False
+
+
+def _debounce_remaining(now=None):
+    if _last_push_at <= 0:
+        return 0.0
+    now = time.time() if now is None else float(now)
+    return max(0.0, MIN_PUSH_INTERVAL - (now - _last_push_at))
+
+
+def publish_now(now, force=False, now_ts=None):
+    global _last_push, _last_push_at
+    ts = time.time() if now_ts is None else float(now_ts)
+    state = content_state_from_now(now)
+    if rotate_if_needed(state, now=ts):
+        _last_push = visible_key(state, now=ts)
+        _last_push_at = ts
+        return True
+    previous = _last_push
+    diffs = changed_fields(previous, state, now=ts)
+    if not force and not diffs:
+        if (
+            previous
+            and state.get("playing") is True
+            and state.get("position") is not None
+            and previous.get("seen_position") is not None
+            and abs(float(state["position"]) - float(previous["seen_position"])) >= 0.5
+        ):
+            _last_push = visible_key(state, now=ts)
+        return False
+    if not force and _debounce_remaining(ts) > 0:
+        return False
+    artwork_changed = bool(previous) and previous.get("artworkName") != state.get("artworkName")
+    priority = 5 if diffs == ["seek"] else 10
+    reason = ",".join(diffs) if diffs else "forced"
+    sent = push_state(state, artwork_changed=artwork_changed, force=force, priority=priority, reason=reason)
+    _last_push = visible_key(state, now=ts)
+    _last_push_at = ts
     return sent
+
+
+def wake_watcher():
+    """Publish a changed receiver state without waiting for the next regular check."""
+    _watch_wake.set()
 
 
 def watch_loop(snapshot_fn):
     global _logged_missing_push
     while True:
+        _watch_wake.clear()
+        wait_for = WATCH_SECONDS
         try:
             if not push_ready():
                 if not _logged_missing_push:
                     log("live activity push credentials unavailable")
                     _logged_missing_push = True
-            elif load_tokens().get("update"):
-                publish_now(snapshot_fn())
+            elif load_tokens().get("update") or load_tokens().get("start"):
+                snap = snapshot_fn()
+                publish_now(snap)
+                rem = _debounce_remaining()
+                if rem > 0 and needs_push(_last_push, content_state_from_now(snap)):
+                    wait_for = min(WATCH_SECONDS, rem + 0.05)
         except Exception:
             log("live activity watch failed")
-        time.sleep(WATCH_SECONDS)
+        _watch_wake.wait(wait_for)
 
 
 def start_watcher(snapshot_fn):
@@ -436,10 +709,14 @@ def start_watcher(snapshot_fn):
 
 def register_from_body(body):
     body = body or {}
-    kind = str(body.get("kind") or "update")
+    kind = str(body.get("kind") or "update").strip().lower()
+    token = normalize_token(body.get("token"))
+    prev = load_tokens().get(kind)
     sandbox = body.get("sandbox")
     if sandbox is not None:
         sandbox = bool(sandbox)
-    if not save_token(kind, body.get("token"), sandbox=sandbox):
+    if not save_token(kind, token, sandbox=sandbox):
         return {"ok": False, "error": "invalid token"}
-    return public_status()
+    status = public_status()
+    status["needs_initial_push"] = (kind == "update" and token != prev and token not in _pushed_tokens)
+    return status

@@ -89,5 +89,72 @@ class LiveActivityPayloadTest(unittest.TestCase):
         self.assertIsNone(state["playing"])
 
 
+class LiveActivityStartPayloadTest(unittest.TestCase):
+    def _idle_state(self):
+        return {
+            "activity": "Sky Q",
+            "channel": "BBC One",
+            "programme": "",
+            "volume": "46%",
+            "artworkName": "",
+            "position": None,
+            "duration": None,
+            "playing": None,
+            "progressAnchor": None,
+        }
+
+    def test_start_payload_has_alert_and_no_null_content_state(self):
+        payload = live_activity.start_payload(self._idle_state(), unix_time=1000)
+        aps = payload["aps"]
+        self.assertEqual(aps["event"], "start")
+        self.assertEqual(aps["alert"], {"title": "Sky Q", "body": "BBC One"})
+        self.assertNotIn("sound", aps)
+        self.assertNotIn("sound", aps["alert"])
+        self.assertEqual(
+            aps["content-state"],
+            {"activity": "Sky Q", "channel": "BBC One", "programme": "", "volume": "46%", "artworkName": ""},
+        )
+        self.assertNotIn("null", json.dumps(aps["content-state"]))
+        encoded = json.loads(json.dumps(payload))
+        self.assertTrue(all(v is not None for v in encoded["aps"]["content-state"].values()))
+
+    def test_start_payload_prefers_programme_and_falls_back(self):
+        state = self._idle_state()
+        state["programme"] = "Evening News"
+        self.assertEqual(live_activity.start_payload(state, unix_time=1000)["aps"]["alert"]["body"], "Evening News")
+        state.update({"activity": "", "programme": "", "channel": ""})
+        self.assertEqual(
+            live_activity.start_payload(state, unix_time=1000)["aps"]["alert"],
+            {"title": "Living Room Remote", "body": "Now playing"},
+        )
+
+    def test_update_payload_is_unchanged(self):
+        state = self._idle_state()
+        aps = live_activity.update_payload(state, unix_time=1000)["aps"]
+        self.assertEqual(aps["event"], "update")
+        self.assertIs(aps["content-state"], state)
+        self.assertIsNone(aps["content-state"]["playing"])
+        self.assertNotIn("alert", aps)
+
+
+class PlayStationLongFallbackTest(unittest.TestCase):
+    def test_unmapped_ps_long_is_accepted_as_hold(self):
+        from unittest import mock
+        import server
+
+        with mock.patch.object(server, "resolve_activity_id", side_effect=lambda e: e),              mock.patch.object(server, "activity_name_for_id", return_value="PlayStation 5"),              mock.patch.object(server, "activity_choice_for", return_value=(None, "PlayStation 5")),              mock.patch.object(server, "asleep_device", return_value="playstation"),              mock.patch.object(server, "send_playstation_button", return_value={"ok": True}) as sent:
+            result = server.send_playstation_control("activity.ps5", "ps5:PS:long")
+            self.assertTrue(result["ok"], result)
+            sent.assert_called_once_with("PS", "long_press")
+            sent.reset_mock()
+            result = server.send_playstation_control("activity.ps5", "ps5:PS")
+            self.assertTrue(result["ok"], result)
+            sent.assert_called_once_with("PS", "short_press")
+            sent.reset_mock()
+            result = server.send_playstation_control("activity.ps5", "ps5:NOPE:long")
+            self.assertFalse(result["ok"])
+            sent.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,7 @@ Primary home server for the Living Room phone page and the Universal Remote 3 ap
 
 See [`living-room-remote/README.md`](living-room-remote/README.md).
 
-Set the Remote 3 address in the add-on Configuration tab. Open the page at `http://<home-assistant-lan-ip>:8793`.
+Works with or without a Remote 3 (leave `remote_host` blank for standalone mode). Open it from the Home Assistant sidebar or at `http://<home-assistant-lan-ip>:8793`.
 
 ## PS5 Control
 
@@ -19,6 +19,8 @@ See [`ps5-control/README.md`](ps5-control/README.md) for setup, pairing, and tro
 > **Coming from `ps5-mqtt`?** See the [migration cleanup notes](ps5-control/README.md#migrating-from-the-older-ps5-mqtt-add-on) — uninstall the old add-on and delete any 1883/8883 port-forwards you added for it. This add-on is LAN-only on `8456`.
 
 ## Add this repo to HA
+
+[![Add repository to my Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fsbr-labs%2Fha-addons)
 
 Home Assistant → **Settings → Add-ons → Add-on Store → ⋮ → Repositories**, paste:
 

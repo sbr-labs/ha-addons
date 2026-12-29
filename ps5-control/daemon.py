@@ -59,6 +59,14 @@ if not PS5_HOST:
     )
 # Set to 0 to disable idle teardown (session stays alive forever while PS5 awake)
 SESSION_IDLE_TIMEOUT_S = int(os.environ.get("IDLE_TIMEOUT", "0"))
+# After closing a Remote Play session the PS5 keeps its slot for a moment.
+# Reconnecting straight away is refused with "Another Remote Play session is
+# connected to host", so wait briefly after a close and retry with backoff.
+SESSION_RELEASE_GRACE_S = float(os.environ.get("SESSION_RELEASE_GRACE_S", "2.0"))
+SESSION_BUSY_RETRY_DELAYS = tuple(
+    float(x) for x in os.environ.get("SESSION_BUSY_RETRY_DELAYS", "1,2,3,4,5").split(",") if x.strip()
+)
+RP_IN_USE_TEXT = "another remote play session"
 # Button tap delay (seconds between press + release). Default 0.1; we lower
 # for snappier menu nav. Some apps reject very short taps — bump if needed.
 BUTTON_TAP_DELAY = float(os.environ.get("BUTTON_TAP_DELAY", "0.03"))
@@ -334,6 +342,64 @@ class PS5Controller:
             and session.is_ready
         )
 
+    def _session_in_use_error(self) -> bool:
+        sess = self.device.session
+        err = getattr(sess, "error", "") if sess is not None else ""
+        return RP_IN_USE_TEXT in str(err).lower()
+
+    async def _close_session(self, grace: bool = True) -> bool:
+        """Stop any existing session, even one that never finished connecting.
+
+        pyremoteplay's disconnect() only stops a session that is running, so a
+        half-open or failed session would otherwise be dropped without being
+        stopped. Returns True if there was a session to close.
+        """
+        sess = self.device.session
+        had = sess is not None or bool(self.device.connected)
+        if sess is not None:
+            try:
+                if self.device.controller is not None:
+                    self.device.controller.stop()
+            except Exception:
+                pass
+            try:
+                if not sess.is_stopped:
+                    sess.stop()
+            except Exception:
+                pass
+        try:
+            self.device.disconnect()
+        except Exception:
+            pass
+        if had and grace and SESSION_RELEASE_GRACE_S > 0:
+            # Give the PS5 time to release the Remote Play slot.
+            await asyncio.sleep(SESSION_RELEASE_GRACE_S)
+        return had
+
+    async def _connect_once(self) -> tuple[bool, bool]:
+        """Create and connect one session. Returns (connected, busy)."""
+        log.info("Creating Remote Play session...")
+        sess = self.device.create_session(
+            user=self.user, profiles=self.profiles,
+            resolution="360p", fps="low", quality="very_low", codec="h264",
+        )
+        if sess is None:
+            log.error("Failed to create session")
+            return False, False
+
+        try:
+            ok = await asyncio.wait_for(self.device.connect(), timeout=15)
+        except asyncio.TimeoutError:
+            log.error("Connect timed out")
+            await self._close_session(grace=False)
+            return False, False
+        if not ok:
+            busy = self._session_in_use_error()
+            log.error("Failed to connect")
+            await self._close_session(grace=False)
+            return False, busy
+        return True, False
+
     async def ensure_session(self, force: bool = False) -> bool:
         async with self._lock:
             self._last_activity = asyncio.get_event_loop().time()
@@ -341,42 +407,37 @@ class PS5Controller:
             if not self.is_on:
                 log.warning("PS5 not on — can't start session")
                 return False
-            if not force and self.session_ready():
+            if self.session_ready():
+                if force:
+                    # A forced reconnect of a working session would drop it and
+                    # race the PS5 releasing the slot. Keep the working one.
+                    log.info("Reconnect requested but Remote Play session is already ready; keeping it")
                 return True
             if self.has_session or self.device.session is not None:
                 log.info("Remote Play session is not ready for buttons; reconnecting")
 
-            try:
-                self.device.disconnect()
-            except Exception:
-                pass
+            await self._close_session()
 
-            log.info("Creating Remote Play session...")
-            sess = self.device.create_session(
-                user=self.user, profiles=self.profiles,
-                resolution="360p", fps="low", quality="very_low", codec="h264",
-            )
-            if sess is None:
-                log.error("Failed to create session")
-                return False
-
-            try:
-                ok = await asyncio.wait_for(self.device.connect(), timeout=15)
-            except asyncio.TimeoutError:
-                log.error("Connect timed out")
-                try:
-                    self.device.disconnect()
-                except Exception:
-                    pass
-                return False
-            if not ok:
-                log.error("Failed to connect")
-                return False
+            delays = list(SESSION_BUSY_RETRY_DELAYS)
+            attempt = 0
+            while True:
+                ok, busy = await self._connect_once()
+                if ok:
+                    break
+                if not busy or attempt >= len(delays):
+                    if busy:
+                        log.error("PS5 still reports another Remote Play session after %d retries", attempt)
+                    return False
+                delay = delays[attempt]
+                attempt += 1
+                log.info("PS5 reports another Remote Play session; retrying in %.1fs", delay)
+                await asyncio.sleep(delay)
+                await self._close_session(grace=False)
 
             ready = await self.device.async_wait_for_session(timeout=20)
             if not ready:
                 log.error("Session not ready in 20s")
-                self.device.disconnect()
+                await self._close_session(grace=False)
                 return False
 
             self.device.controller.start()
@@ -406,13 +467,10 @@ class PS5Controller:
                 return
 
     async def disconnect(self) -> None:
-        if self.has_session:
-            try:
-                self.device.controller.stop()
-            except Exception:
-                pass
-            self.device.disconnect()
-            await asyncio.sleep(0.2)
+        # Same lock as ensure_session so a disconnect can't race a reconnect.
+        async with self._lock:
+            if await self._close_session(grace=False):
+                await asyncio.sleep(0.2)
 
     async def wakeup(self) -> bool:
         log.info("wakeup")

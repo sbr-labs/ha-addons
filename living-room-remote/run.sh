@@ -40,15 +40,19 @@ UB820_REMOTE=$(opt ub820_remote)
 PANASONIC3_REMOTE=$(opt panasonic3_remote)
 PANASONIC3_CODESET=$(opt panasonic3_codeset)
 LIGHTS=$(opt lights)
+FIRETV_HOST=$(opt firetv_host)
+UC_FIRETV_PORT=$(jq -r ".uc_firetv_port // 9095" "$CONFIG_FILE")
+PUSH_MODE=$(jq -r ".push_mode // "direct"" "$CONFIG_FILE")
+PUSH_RELAY_URL=$(opt push_relay_url)
 
 if [[ -z "$REMOTE_HOST" ]]; then
-  echo "WARNING: remote_host is blank. Set the Remote 3 LAN address in the Configuration tab."
+  echo "INFO: remote_host is blank — starting in standalone mode (no Remote 3)."
 fi
 
 export REMOTE_HOST DOCKS REMOTE_MAC LISTEN_PORT LOG_LEVEL
 export LIVING_ROOM_SELECT LG_PLAYER DENON_PLAYER SKY_PLAYER APPLETV_PLAYER APPLETV_REMOTE
 export PS5_SWITCH BLURAY_PLAYER LG_SCREEN_ON LG_SCREEN_OFF LG_UC_PLAYER
-export UB820_REMOTE PANASONIC3_REMOTE PANASONIC3_CODESET LIGHTS
+export UB820_REMOTE PANASONIC3_REMOTE PANASONIC3_CODESET LIGHTS FIRETV_HOST UC_FIRETV_PORT PUSH_MODE PUSH_RELAY_URL
 export DATA_DIR=/data
 export HA_URL="${HA_URL:-http://supervisor/core}"
 

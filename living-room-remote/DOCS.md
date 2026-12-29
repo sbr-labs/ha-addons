@@ -29,3 +29,11 @@ Mapped media buttons such as Previous, Next, and Stop stay on the phone page. Wh
 The add-on can register an iOS Live Activity push token via `POST /api/live-activity` and push now-playing updates while the app is closed when Apple push credentials are present in private add-on data (see `apns.example.json`).
 
 The phone info bar and Live Activity read programme or media time and artwork directly from the Sky Q box, Apple TV, PlayStation, HEOS, Blu-ray player, television, and receiver (falling back to Home Assistant when needed). Sky Q app artwork uses the bundled app logos, live TV and recordings use the programme image from the box, and receiver volume updates immediately after volume or mute commands.
+
+The add-on reads the Denon's main-zone volume and mute directly over UPnP and smooths brief fluctuations. HTTP status is a last resort and is used only after it has been verified as current. Telnet remains a fallback for older receivers. If no current reading is available, the volume is shown as unknown.
+
+If Sky has no image for the current live programme, the add-on tries the season or series image, another guide entry for the same programme, and then the Sky channel logo. Artwork and receiver volume refresh in the background so they do not delay now-playing updates.
+
+For Sky Q recordings, the add-on reads the recording details directly from the box and caches them by recording ID. If the box does not report the playback position, the time bar estimates it from the saved position and the time spent playing, and pauses when playback is paused.
+
+Device commands (Denon volume/mute, Sky Q keys and channels, PlayStation buttons and wake, Apple TV keys/App Switcher/stop/sleep/seek, and LG TV screen/info) go directly to each device first, with Remote 3 and Home Assistant kept as fallbacks. Activity start/stop stays synced with Remote 3 whenever it is reachable. If an activity is running in the app and Remote 3 reconnects after sleeping or restarting with no activity, the app keeps that activity. Turning an activity off on Remote 3 while it remains connected also turns it off in the app. Remote firmware with Core API 0.48.3 or later can receive the retained activity state once its integrations are ready, without rerunning device commands. Older firmware, including 2.9.13, does not support this; the app still keeps the activity.

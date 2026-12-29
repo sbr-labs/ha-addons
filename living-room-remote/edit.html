@@ -31,7 +31,7 @@
 <body>
   <header>
     <h1>Edit remote</h1>
-    <a href="/">Done</a>
+    <a href="./">Done</a>
   </header>
   <p>Choose the Home Assistant items this page uses, then choose which buttons and sections it shows. Save keeps the layout on this add-on. Common devices are filled in when a choice is still blank.</p>
   <p class="note" id="status">Loading…</p>
@@ -237,7 +237,7 @@
     }
 
     async function load() {
-      const [setupData, entityData] = await Promise.all([api('/api/setup'), api('/api/entities')]);
+      const [setupData, entityData] = await Promise.all([api('./api/setup'), api('./api/entities')]);
       if (!setupData || setupData.ok === false) {
         show((setupData && setupData.error) || 'The editor did not load.', false);
         return;
@@ -258,7 +258,7 @@
       document.querySelectorAll('select[data-role]').forEach(select => {
         setup.layout.roles[select.dataset.role] = select.value;
       });
-      const result = await api('/api/setup', {layout: setup.layout});
+      const result = await api('./api/setup', {layout: setup.layout});
       if (!result || result.ok === false) {
         show((result && result.error) || 'Save failed.', false);
         return;

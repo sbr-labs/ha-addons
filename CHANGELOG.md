@@ -4,6 +4,37 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## Living Room Remote [1.1.0] - 2026-12-29
+
+### Added
+- **5-step Setup Wizard (`/wizard`):** Guided browser setup for choosing room mode (standalone or with an Unfolded Circle Remote 3), selecting volume/TV/media devices from Home Assistant, configuring activities, and pairing phones.
+- **Per-phone QR pairing (`/api/pair/*`):** One-time QR codes and 256-bit per-device bearer tokens so the companion iOS app connects without manual server entry.
+- **Configurable room & driver architecture (`room_config.py`, `drivers/`):** Standalone support with no Remote 3 required, plus direct drivers for Denon/HEOS, LG webOS, Amazon Fire TV (with Unfolded Circle integration and Dock IR / AVS-3 switching), and generic Home Assistant entities.
+- **APNs Live Activity push relay support (`push-relay/`):** Optional Cloudflare Worker relay (`push_mode: relay`) so installs receive lock-screen Live Activity updates without needing their own Apple Developer account or APNs private key.
+- **Home Assistant sidebar Ingress:** Open the remote, editor, and setup wizard directly from the Home Assistant sidebar.
+
+### Fixed
+- **Live Activity push-to-start recovery:** Include Apple's required `alert` block and strip null fields on push-to-start payloads so Live Activities automatically restart after overnight expiry.
+- **Now-playing source mapping:** Route duplicate Apple TV app activities (`Disney+ 2`, `Netflix 2`, `Prime 2`, `DAZN 2`), LG TV app activities, and `Apple AirPlay` to their actual playback devices instead of falling back to Sky Q.
+- **PlayStation hold fallback:** Accept unmapped `PS:long` hold commands directly via the PlayStation controller fallback.
+
+## Living Room Remote [1.0.23] - 2026-12-27
+- Denon volume, mute and power are read from the receiver HTTP status first, so half-step volume is shown. If that reading fails or is stuck at 30% muted while the other reading disagrees, the smoothed UPnP reading is used instead.
+- Denon volume readings over UPnP are smoothed to prevent repeated Live Activity updates. HTTP status is used only as a fallback after it has been verified as current.
+- Denon volume and mute are now read directly over UPnP, even when another client holds the receiver's telnet connection. Failed reads show the volume as unknown.
+- Now-playing updates no longer wait for slow receiver or artwork requests. Live TV falls back to another image from the same programme or series, then the Sky channel logo, when the current programme image is unavailable.
+- Sky Q recordings now show the recording title, channel, series and episode, synopsis, programme artwork and a time bar, with recording details cached by recording ID.
+- Keep a single persistent Apple TV `pyatv` connection with automatic reconnect/backoff and FIFO command ordering, plus skip stale Home Assistant seek data for Sky Q apps.
+
+### Changed
+- Sky Q buttons, pages, and channel shortcuts now go directly to the Sky Q box even while Remote 3 is awake, with Home Assistant and Remote 3 kept as fallbacks.
+- PlayStation hardware buttons (keeping the 1s PS hold) and power-on/wake now go directly to the PlayStation control service.
+- Apple TV keys, App Switcher (double Home), stop, sleep, and media seek now go directly to Apple TV over pyatv, with Home Assistant and Remote 3 as fallbacks.
+- LG TV Info now uses direct webOS control first, and `/api/status` device states prefer direct device snapshots.
+- Improved two-way activity sync: `/api/now` refreshes Remote 3 activity state on reconnect and periodically while awake, awake Power Off clears non-PlayStation activities on Remote 3, and asleep activity changes show immediately in the app.
+
+- Sky Q app now-playing now sends a non-empty `Sky Q` detail line (with cleared position/duration) so the phone info bar never retains the previous live TV programme when switching into an app.
+
 ## Living Room Remote [1.0.22] - 2026-12-27
 
 ### Fixed
@@ -125,6 +156,14 @@ versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 - A second home server on port `8793` can stay as the backup.
 
 ## PS5 Control
+
+## [0.5.17] - 2026-12-28
+
+### Fixed
+- A reconnect request no longer drops a Remote Play session that is already working. Previously it closed the live session and opened a new one straight away, and the PS5 refused the new one with "Another Remote Play session is connected to host" until the old slot was released.
+- Before opening a new session, any existing session is stopped properly, including one that never finished connecting, and the add-on waits briefly for the PS5 to release it.
+- If the PS5 still reports another Remote Play session, connecting is retried with a short backoff instead of failing straight away.
+- Disconnect now uses the same lock as reconnect, so the two cannot overlap.
 
 ## [0.5.16] - 2026-12-27
 
