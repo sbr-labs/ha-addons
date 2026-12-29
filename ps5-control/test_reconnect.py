@@ -140,7 +140,6 @@ def make(dev):
     c._pause_until = 0.0
     c._watched_session = None
     c._last_stream_rx = 0.0
-    c._last_auto_recycle = 0.0
     return c
 
 
@@ -307,17 +306,6 @@ def _stale_setup(is_on=True):
     return dev, old, proto, c
 
 
-def test_silent_ready_session_is_recycled_when_ps5_on():
-    dev, old, proto, c = _stale_setup(is_on=True)
-    rx(proto)
-    c._last_stream_rx -= daemon.SESSION_STALE_S + 5
-    assert c.session_ready()  # pyremoteplay still claims ready
-    assert asyncio.run(c.check_stale_session()) is True
-    assert old.stops >= 1
-    assert dev.session is not old
-    assert c.session_ready()
-
-
 def test_silent_session_is_not_reconnected_when_ps5_in_rest():
     dev, old, proto, c = _stale_setup(is_on=False)
     c._last_stream_rx -= daemon.SESSION_STALE_S + 5
@@ -345,16 +333,17 @@ def test_unwatchable_stream_is_never_judged_stale():
     assert dev.session is old
 
 
-def test_recycle_respects_cooldown_and_pause():
+def test_background_cleanup_respects_disconnect_pause():
     dev, old, proto, c = _stale_setup(is_on=True)
     c._pause_until = asyncio.run(_loop_time()) + 60
     c._last_stream_rx -= daemon.SESSION_STALE_S + 5
     assert asyncio.run(c.check_stale_session()) is False
     assert dev.session is old
+    assert dev.connect_calls == 0
     c._pause_until = 0.0
-    c._last_auto_recycle = time.monotonic()
-    assert asyncio.run(c.check_stale_session()) is False
-    assert dev.session is old
+    assert asyncio.run(c.check_stale_session()) is True
+    assert dev.session is None
+    assert dev.connect_calls == 0
 
 
 async def _loop_time():
@@ -365,4 +354,208 @@ def test_no_session_is_never_auto_connected():
     dev = FakeDevice()
     c = make(dev)
     assert asyncio.run(c.check_stale_session()) is False
+    assert dev.connect_calls == 0
+
+
+# ---------- DualSense takeover and cleanup-only keepalive ----------
+
+import pytest  # noqa: E402
+from unittest.mock import AsyncMock  # noqa: E402
+
+
+def _button_controller(c, dev):
+    c._button_lock = asyncio.Lock()
+    c._rapid_last = {}
+    c._rapid_tasks = {}
+    dev.events = []
+
+    async def async_button(name, action="tap", delay=0.1):
+        dev.events.append(("button", name, action, dev.session))
+
+    dev.controller.async_button = async_button
+    return c
+
+
+async def _one_keepalive(c):
+    """Run the real background loop for one iteration."""
+    real_sleep = daemon.asyncio.sleep
+
+    async def sleep(delay, *args, **kwargs):
+        if delay == daemon.KEEPALIVE_S:
+            raise asyncio.CancelledError()
+        await real_sleep(delay, *args, **kwargs)
+
+    async def noop():
+        return None
+
+    c.refresh_media_info = noop
+    c.ensure_cover = noop
+    daemon.asyncio.sleep = sleep
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await daemon.keepalive_loop(c)
+    finally:
+        daemon.asyncio.sleep = real_sleep
+
+
+def _end_session(old, dev, kind):
+    if kind == "stopped":
+        old.is_stopped = True
+        old.is_ready = False
+        dev.live = None
+    elif kind == "not_running":
+        old.is_running = False
+        dev.live = None
+    elif kind == "host_disconnect":
+        old.disconnect_reason = "Remote Play disconnected by user"
+        dev.live = None
+    elif kind == "silent":
+        pass
+
+
+def _grace_recorder(c):
+    calls = []
+    original = c._close_session
+
+    async def close(grace=True):
+        calls.append(grace)
+        return await original(grace=grace)
+
+    c._close_session = close
+    return calls
+
+
+@pytest.mark.parametrize("kind", ["stopped", "not_running", "host_disconnect"])
+def test_keepalive_cleans_up_after_dualsense_takes_over_without_reconnecting(kind):
+    dev, old, proto, c = _stale_setup(is_on=True)
+    _end_session(old, dev, kind)
+    closes = _grace_recorder(c)
+    starter = c._start_session_locked = AsyncMock(side_effect=AssertionError("auto reconnect"))
+
+    async def run():
+        await _one_keepalive(c)
+        assert dev.session is None
+        await _one_keepalive(c)
+        assert await c.check_stale_session() is False
+
+    asyncio.run(run())
+    assert dev.is_on
+    assert dev.session is None
+    assert closes == [False]
+    starter.assert_not_called()
+    assert dev.connect_calls == 0
+
+
+def test_keepalive_cleans_silent_session_then_button_opens_fresh_session():
+    dev, old, proto, c = _stale_setup(is_on=True)
+    _button_controller(c, dev)
+    c._last_stream_rx -= daemon.SESSION_STALE_S + 5
+    assert c.session_ready()
+    closes = _grace_recorder(c)
+    start = AsyncMock(wraps=c._start_session_locked)
+    c._start_session_locked = start
+
+    async def run():
+        await _one_keepalive(c)
+        assert old.stops >= 1
+        assert dev.session is None
+        assert closes == [True]
+        assert start.await_count == 0
+        assert dev.connect_calls == 0
+
+        await _one_keepalive(c)
+        assert dev.session is None
+        assert dev.connect_calls == 0
+
+        assert await c.button("CROSS") is True
+
+    asyncio.run(run())
+    assert start.await_count == 1
+    assert dev.connect_calls == 1
+    assert dev.session is not None and dev.session is not old
+    assert c.session_ready()
+    assert dev.events == [("button", "CROSS", "tap", dev.session)]
+
+
+@pytest.mark.parametrize("kind", ["stopped", "not_running", "host_disconnect", "silent"])
+def test_button_replaces_dead_session_before_keepalive_runs(kind):
+    dev, old, proto, c = _stale_setup(is_on=True)
+    _button_controller(c, dev)
+    _end_session(old, dev, kind)
+    if kind == "silent":
+        c._last_stream_rx -= daemon.SESSION_STALE_S + 5
+
+    assert asyncio.run(c.button("CROSS")) is True
+    assert dev.session is not None and dev.session is not old
+    assert dev.connect_calls == 1
+    assert dev.events == [("button", "CROSS", "tap", dev.session)]
+
+
+@pytest.mark.parametrize("kind", ["stopped", "host_disconnect", "silent"])
+def test_explicit_reconnect_after_background_disconnect(kind):
+    dev, old, proto, c = _stale_setup(is_on=True)
+    _end_session(old, dev, kind)
+    if kind == "silent":
+        c._last_stream_rx -= daemon.SESSION_STALE_S + 5
+
+    async def run():
+        await _one_keepalive(c)
+        await c.ensure_session(force=True)
+        # Reconnecting an existing, ready-looking stale session must replace it.
+        current = dev.session
+        attach_stream(current)
+        c._watch_stream()
+        c._last_stream_rx -= daemon.SESSION_STALE_S + 5
+        assert await c.ensure_session(force=True) is True
+        assert dev.session is not current
+
+    asyncio.run(run())
+    assert dev.connect_calls == 2
+    assert c.session_ready()
+
+
+def test_ensure_session_replaces_silent_stale_session_directly():
+    dev, old, proto, c = _stale_setup(is_on=True)
+    _button_controller(c, dev)
+    c._last_stream_rx -= daemon.SESSION_STALE_S + 5
+    assert asyncio.run(c.ensure_session()) is True
+    assert dev.session is not old
+    assert dev.connect_calls == 1
+
+
+def test_concurrent_buttons_after_silent_stale_share_one_new_session():
+    dev, old, proto, c = _stale_setup(is_on=True)
+    _button_controller(c, dev)
+    c._last_stream_rx -= daemon.SESSION_STALE_S + 5
+
+    async def run():
+        return await asyncio.gather(c.button("CROSS"), c.button("CIRCLE"))
+
+    assert asyncio.run(run()) == [True, True]
+    assert dev.connect_calls == 1
+    assert len(dev.events) == 2
+
+
+def test_repeated_background_cleanup_has_no_cooldown():
+    dev, old, proto, c = _stale_setup(is_on=True)
+
+    async def run():
+        assert await c.check_stale_session() is False
+        for _ in range(2):
+            current = open_ready_session(dev)
+            current.disconnect_reason = "disconnected"
+            assert await c.check_stale_session() is True
+            assert dev.session is None
+        assert dev.connect_calls == 0
+
+    asyncio.run(run())
+
+
+def test_keepalive_cleans_ended_session_when_ps5_goes_to_rest():
+    dev, old, proto, c = _stale_setup(is_on=False)
+    _end_session(old, dev, "stopped")
+    c.clear_media_info = lambda: None
+    c._psn = None
+    asyncio.run(_one_keepalive(c))
+    assert dev.session is None
     assert dev.connect_calls == 0
