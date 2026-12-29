@@ -92,6 +92,12 @@ RAPID_RELEASE_S  = float(os.environ.get("RAPID_RELEASE_S",  "0.18"))   # stop af
 # Distinguishes "held" from "single click": rapid loop only kicks in once two
 # taps arrive within RAPID_DETECT_S of each other (i.e. you're holding).
 RAPID_DETECT_S   = float(os.environ.get("RAPID_DETECT_S",   "0.15"))
+# pyremoteplay runs a network test before every Remote Play stream. On this
+# PS5 the test handshake is rejected ("Version not accepted") and only ends
+# when its 3s timeout expires, after which pyremoteplay falls back to its
+# default MTU/RTT anyway. Skipping the test starts the real stream straight
+# away with those same defaults, so connecting takes about 1s instead of 4s.
+SKIP_NETWORK_TEST = os.environ.get("SKIP_NETWORK_TEST", "1") == "1"
 # Pre-warm session at startup if PS5 is awake, so first user press is instant.
 PREWARM = os.environ.get("PREWARM", "1") == "1"
 # Health check interval to keep session alive + detect PS5 going to rest.
@@ -139,6 +145,40 @@ log = logging.getLogger("ps5ctrl")
 
 
 # ---------- Profile loader ----------
+
+def skip_network_test() -> bool:
+    """Start the real Remote Play stream without pyremoteplay's network test.
+
+    The test only measures MTU/RTT for video streaming, which this daemon
+    does not use, and here it always times out after 3s and falls back to
+    the defaults. Returns True if the patch was applied.
+    """
+    if not SKIP_NETWORK_TEST:
+        return False
+    try:
+        from pyremoteplay.session import Session
+        from pyremoteplay import stream as rp_stream
+    except Exception as exc:  # pragma: no cover - depends on install
+        log.warning("network test skip not applied: %s", exc)
+        return False
+    original = Session._start_stream
+    if getattr(original, "_ps5ctrl_skip_test", False):
+        return True
+
+    def _start_stream(self, test=True, mtu=None, rtt=None, _orig=original):
+        if test:
+            # Same values pyremoteplay uses when the test times out.
+            if mtu is None:
+                mtu = rp_stream.DEFAULT_MTU
+            if rtt is None:
+                rtt = rp_stream.DEFAULT_RTT
+            return _orig(self, test=False, mtu=mtu, rtt=rtt)
+        return _orig(self, test=test, mtu=mtu, rtt=rtt)
+
+    _start_stream._ps5ctrl_skip_test = True
+    Session._start_stream = _start_stream
+    return True
+
 
 def build_profiles_from_creds(creds_path: str) -> tuple[str, Profiles]:
     """Load credentials.json into a pyremoteplay Profiles dict.
@@ -190,6 +230,9 @@ class PS5Controller:
         self.profiles = profiles
         self.device = RPDevice(host)
         self._lock = asyncio.Lock()
+        # Serialises press/release pairs so overlapping taps (app + Remote 3,
+        # or the rapid-tap loop) can never release each other's press early.
+        self._button_lock = asyncio.Lock()
         self._status_lock = asyncio.Lock()
         self._last_activity = 0.0
         self._idle_task: Optional[asyncio.Task] = None
@@ -419,6 +462,12 @@ class PS5Controller:
         session first and always start a fresh one."""
         async with self._lock:
             self._last_activity = asyncio.get_event_loop().time()
+            if not force and self.session_ready() and not self.session_stale_reason():
+                # Hot path for button presses: a ready session that is still
+                # receiving stream packets proves the PS5 is on and reachable.
+                # Skipping the DDP status query here saves ~100ms per press.
+                self._watch_stream()
+                return True
             await self.refresh_status_async()
             if not self.is_on:
                 log.warning("PS5 not on — can't start session")
@@ -634,27 +683,28 @@ class PS5Controller:
         name = name.upper()
         action = action.lower()
         try:
-            self._last_activity = asyncio.get_event_loop().time()
-            now = self._last_activity
+            async with self._button_lock:
+                self._last_activity = asyncio.get_event_loop().time()
+                now = self._last_activity
 
-            if action == "tap" and name in RAPID_BUTTONS:
-                # Always fire one clean tap right now (instant response — no
-                # delay penalty for single clicks).
+                if action == "tap" and name in RAPID_BUTTONS:
+                    # Always fire one clean tap right now (instant response — no
+                    # delay penalty for single clicks).
+                    await self.device.controller.async_button(
+                        name, "tap", delay=BUTTON_TAP_DELAY,
+                    )
+                    # If a previous tap landed close-by, treat as "held" and kick
+                    # off the rapid amplifier (or just refresh its keep-alive).
+                    last = self._rapid_last.get(name, 0.0)
+                    self._rapid_last[name] = now
+                    if (now - last) < RAPID_DETECT_S:
+                        if name not in self._rapid_tasks or self._rapid_tasks[name].done():
+                            self._rapid_tasks[name] = asyncio.create_task(self._rapid_loop(name))
+                    return True
+
                 await self.device.controller.async_button(
-                    name, "tap", delay=BUTTON_TAP_DELAY,
+                    name, action, delay=BUTTON_TAP_DELAY,
                 )
-                # If a previous tap landed close-by, treat as "held" and kick
-                # off the rapid amplifier (or just refresh its keep-alive).
-                last = self._rapid_last.get(name, 0.0)
-                self._rapid_last[name] = now
-                if (now - last) < RAPID_DETECT_S:
-                    if name not in self._rapid_tasks or self._rapid_tasks[name].done():
-                        self._rapid_tasks[name] = asyncio.create_task(self._rapid_loop(name))
-                return True
-
-            await self.device.controller.async_button(
-                name, action, delay=BUTTON_TAP_DELAY,
-            )
             if not self.session_ready():
                 log.warning("button %s/%s sent while session was not ready", name, action)
                 return False
@@ -674,7 +724,8 @@ class PS5Controller:
                 idle = asyncio.get_event_loop().time() - last
                 if idle > RAPID_RELEASE_S:
                     return
-                await self.device.controller.async_button(name, "tap", delay=BUTTON_TAP_DELAY)
+                async with self._button_lock:
+                    await self.device.controller.async_button(name, "tap", delay=BUTTON_TAP_DELAY)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1102,6 +1153,8 @@ def start_loop_watchdog(loop: asyncio.AbstractEventLoop) -> None:
 
 async def amain() -> None:
     log.info("PS5 control daemon starting")
+    if skip_network_test():
+        log.info("Skipping pyremoteplay network test on connect (uses default MTU/RTT)")
     log.info(
         "PS5: %s   listen: %s:%s   prewarm=%s   idle=%ss   tap_delay=%.3fs",
         PS5_HOST, LISTEN_HOST, LISTEN_PORT, PREWARM,
