@@ -289,6 +289,17 @@ You don't need a Remote 3 to use this add-on — Home Assistant can drive the PS
 
 **Note:** if you're running this add-on on a different host than HA itself, change `localhost` to that host's LAN IP in all the URLs above. Most users run both on the same HA box, so `localhost` is correct.
 
+## Remote Play sessions
+
+**Reconnect** always replaces the existing Remote Play session with a fresh one when the PlayStation is on. The background check closes dead sessions and sessions that have stopped receiving data. It never reconnects on its own, so it leaves control with a DualSense or DualShock controller if that controller ended Remote Play. The next button press or **Reconnect** opens a new session.
+
+The following optional environment variables are read when the service starts. The Home Assistant add-on uses the defaults below.
+
+| Variable | Default | Description |
+|---|---|---|
+| `SESSION_STALE_S` | `30` | Seconds without incoming Remote Play stream data before a session is treated as stale. Set to `0` to disable detection based on silence; sessions that have stopped or disconnected are still closed. |
+| `SKIP_NETWORK_TEST` | `1` | Skip the Remote Play network test and start the stream with default settings for faster connections. Set to `0` to run the network test. |
+
 ## Troubleshooting
 
 **Add-on log shows `Could not reach PS5 at <ip>`.** PS5 is off or unreachable on the LAN, or its IP changed (DHCP). Set a static IP / DHCP reservation for the PS5.

@@ -4,6 +4,17 @@ All notable changes to the SBR Labs HA add-ons repo are recorded here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning is [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## PS5 Control [0.5.18] - 2026-12-29
+
+### Fixed
+- **Reconnect** always closes the existing Remote Play session and opens a fresh one when the PlayStation is on.
+- The background keepalive check closes dead or silently stale sessions and leaves them disconnected, so it does not reconnect over a DualSense or DualShock controller. The next button press or explicit reconnect opens a new session.
+
+### Changed
+- Button presses skip the PlayStation status lookup when the Remote Play session is healthy and still receiving data, making controls more responsive.
+- Connecting skips the Remote Play network test and uses the default stream settings, reducing typical reconnect time from about 4 seconds to about 1 second.
+- Overlapping button presses, including rapid repeated presses, are sent one at a time so one press cannot release another early.
+
 ## Living Room Remote [1.1.0] - 2026-12-29
 
 ### Added
