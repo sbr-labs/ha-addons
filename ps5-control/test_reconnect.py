@@ -138,6 +138,9 @@ def make(dev):
     c._last_activity = 0.0
     c._idle_task = None
     c._pause_until = 0.0
+    c._watched_session = None
+    c._last_stream_rx = 0.0
+    c._last_auto_recycle = 0.0
     return c
 
 
@@ -150,11 +153,22 @@ def open_ready_session(dev):
     return s
 
 
-def test_forced_reconnect_keeps_working_session():
+def test_forced_reconnect_replaces_ready_session():
     dev = FakeDevice()
     old = open_ready_session(dev)
     c = make(dev)
     assert asyncio.run(c.ensure_session(force=True)) is True
+    assert dev.session is not old
+    assert old.stops >= 1
+    assert dev.connect_calls == 1
+    assert c.session_ready()
+
+
+def test_unforced_ensure_keeps_ready_session():
+    dev = FakeDevice()
+    old = open_ready_session(dev)
+    c = make(dev)
+    assert asyncio.run(c.ensure_session()) is True
     assert dev.session is old
     assert old.stops == 0
     assert dev.connect_calls == 0
@@ -211,7 +225,9 @@ def test_concurrent_reconnect_and_button_do_not_race():
 
     assert asyncio.run(run()) == [True, True, True]
     assert dev.max_concurrent_connects == 1
-    assert dev.connect_calls == 1
+    # Each forced reconnect replaces the session; the plain ensure keeps it.
+    assert 2 <= dev.connect_calls <= 3
+    assert c.session_ready()
 
 
 def test_disconnect_takes_lock():
@@ -230,3 +246,123 @@ def test_disconnect_takes_lock():
 
     asyncio.run(run())
 
+
+
+# ---------- HTTP /reconnect and stale-session recycling ----------
+
+import time  # noqa: E402
+
+from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
+
+
+class FakeProto:
+    def __init__(self):
+        self.received = 0
+
+    def datagram_received(self, data, addr):
+        self.received += 1
+
+
+class FakeStream:
+    def __init__(self):
+        self._protocol = FakeProto()
+
+
+def attach_stream(session):
+    session.stream = FakeStream()
+    session.disconnect_reason = ""
+    return session.stream._protocol
+
+
+def rx(proto):
+    proto.datagram_received(b"packet", None)
+
+
+def test_post_reconnect_replaces_session_that_claims_ready():
+    dev = FakeDevice()
+    old = open_ready_session(dev)
+    c = make(dev)
+
+    async def run():
+        async with TestClient(TestServer(daemon.make_app(c))) as client:
+            resp = await client.post("/reconnect")
+            assert resp.status == 200
+            body = await resp.json()
+            assert body["ok"] is True and body["session"] is True
+
+    asyncio.run(run())
+    assert old.stops >= 1
+    assert dev.session is not old
+    assert dev.connect_calls == 1
+    assert c.session_ready()
+
+
+def _stale_setup(is_on=True):
+    dev = FakeDevice()
+    old = open_ready_session(dev)
+    proto = attach_stream(old)
+    dev.is_on = is_on
+    c = make(dev)
+    c._watch_stream()
+    return dev, old, proto, c
+
+
+def test_silent_ready_session_is_recycled_when_ps5_on():
+    dev, old, proto, c = _stale_setup(is_on=True)
+    rx(proto)
+    c._last_stream_rx -= daemon.SESSION_STALE_S + 5
+    assert c.session_ready()  # pyremoteplay still claims ready
+    assert asyncio.run(c.check_stale_session()) is True
+    assert old.stops >= 1
+    assert dev.session is not old
+    assert c.session_ready()
+
+
+def test_silent_session_is_not_reconnected_when_ps5_in_rest():
+    dev, old, proto, c = _stale_setup(is_on=False)
+    c._last_stream_rx -= daemon.SESSION_STALE_S + 5
+    assert asyncio.run(c.check_stale_session()) is False
+    assert dev.connect_calls == 0
+    assert dev.session is None
+
+
+def test_healthy_idle_session_with_stream_traffic_is_kept():
+    dev, old, proto, c = _stale_setup(is_on=True)
+    c._last_stream_rx -= daemon.SESSION_STALE_S + 5
+    rx(proto)  # stream still alive even though no buttons were pressed
+    assert asyncio.run(c.check_stale_session()) is False
+    assert dev.session is old
+    assert old.stops == 0
+    assert dev.connect_calls == 0
+
+
+def test_unwatchable_stream_is_never_judged_stale():
+    dev = FakeDevice()
+    old = open_ready_session(dev)  # no stream attribute at all
+    c = make(dev)
+    c._last_stream_rx = time.monotonic() - 10_000
+    assert asyncio.run(c.check_stale_session()) is False
+    assert dev.session is old
+
+
+def test_recycle_respects_cooldown_and_pause():
+    dev, old, proto, c = _stale_setup(is_on=True)
+    c._pause_until = asyncio.run(_loop_time()) + 60
+    c._last_stream_rx -= daemon.SESSION_STALE_S + 5
+    assert asyncio.run(c.check_stale_session()) is False
+    assert dev.session is old
+    c._pause_until = 0.0
+    c._last_auto_recycle = time.monotonic()
+    assert asyncio.run(c.check_stale_session()) is False
+    assert dev.session is old
+
+
+async def _loop_time():
+    return asyncio.get_event_loop().time()
+
+
+def test_no_session_is_never_auto_connected():
+    dev = FakeDevice()
+    c = make(dev)
+    assert asyncio.run(c.check_stale_session()) is False
+    assert dev.connect_calls == 0

@@ -67,6 +67,15 @@ SESSION_BUSY_RETRY_DELAYS = tuple(
     float(x) for x in os.environ.get("SESSION_BUSY_RETRY_DELAYS", "1,2,3,4,5").split(",") if x.strip()
 )
 RP_IN_USE_TEXT = "another remote play session"
+# A ready Remote Play session keeps receiving stream packets (video, audio and
+# stream heartbeats) even when nobody presses a button. If a session still
+# reports ready but no stream packet has arrived for this long, the PS5 has
+# silently dropped it and button presses go nowhere. Set to 0 to disable
+# automatic recycling.
+SESSION_STALE_S = float(os.environ.get("SESSION_STALE_S", "30"))
+# Never auto-recycle more often than this, so a console that stays silent is
+# not hammered with reconnects.
+SESSION_RECYCLE_COOLDOWN_S = float(os.environ.get("SESSION_RECYCLE_COOLDOWN_S", "120"))
 # Button tap delay (seconds between press + release). Default 0.1; we lower
 # for snappier menu nav. Some apps reject very short taps — bump if needed.
 BUTTON_TAP_DELAY = float(os.environ.get("BUTTON_TAP_DELAY", "0.03"))
@@ -209,6 +218,11 @@ class PS5Controller:
         # Set in amain when presence is enabled — used to clear held title
         # when the PS5 goes to rest.
         self._psn: Optional["PsnPresence"] = None
+        # Stream liveness: the session whose stream protocol we are watching,
+        # and the monotonic time its last packet arrived.
+        self._watched_session = None
+        self._last_stream_rx = 0.0
+        self._last_auto_recycle = 0.0
 
     def refresh_status(self) -> dict:
         # pyremoteplay discovery waits up to 3 seconds on the calling thread.
@@ -401,49 +415,150 @@ class PS5Controller:
         return True, False
 
     async def ensure_session(self, force: bool = False) -> bool:
+        """Make sure a usable session exists. With force=True, drop any existing
+        session first and always start a fresh one."""
         async with self._lock:
             self._last_activity = asyncio.get_event_loop().time()
             await self.refresh_status_async()
             if not self.is_on:
                 log.warning("PS5 not on — can't start session")
                 return False
-            if self.session_ready():
-                if force:
-                    # A forced reconnect of a working session would drop it and
-                    # race the PS5 releasing the slot. Keep the working one.
-                    log.info("Reconnect requested but Remote Play session is already ready; keeping it")
+            if force:
+                if self.has_session or self.device.session is not None:
+                    # The session can still report ready after the PS5 has
+                    # silently stopped acting on it, so an explicit reconnect
+                    # always replaces it.
+                    log.info("Reconnect requested; replacing Remote Play session with a fresh one")
+            elif self.session_ready():
+                self._watch_stream()
                 return True
-            if self.has_session or self.device.session is not None:
+            elif self.has_session or self.device.session is not None:
                 log.info("Remote Play session is not ready for buttons; reconnecting")
 
             await self._close_session()
+            return await self._start_session_locked()
 
-            delays = list(SESSION_BUSY_RETRY_DELAYS)
-            attempt = 0
-            while True:
-                ok, busy = await self._connect_once()
-                if ok:
-                    break
-                if not busy or attempt >= len(delays):
-                    if busy:
-                        log.error("PS5 still reports another Remote Play session after %d retries", attempt)
-                    return False
-                delay = delays[attempt]
-                attempt += 1
-                log.info("PS5 reports another Remote Play session; retrying in %.1fs", delay)
-                await asyncio.sleep(delay)
-                await self._close_session(grace=False)
+    async def _start_session_locked(self) -> bool:
+        """Connect a new session. Caller holds _lock and has closed any old one."""
 
-            ready = await self.device.async_wait_for_session(timeout=20)
-            if not ready:
-                log.error("Session not ready in 20s")
+        delays = list(SESSION_BUSY_RETRY_DELAYS)
+        attempt = 0
+        while True:
+            ok, busy = await self._connect_once()
+            if ok:
+                break
+            if not busy or attempt >= len(delays):
+                if busy:
+                    log.error("PS5 still reports another Remote Play session after %d retries", attempt)
+                return False
+            delay = delays[attempt]
+            attempt += 1
+            log.info("PS5 reports another Remote Play session; retrying in %.1fs", delay)
+            await asyncio.sleep(delay)
+            await self._close_session(grace=False)
+
+        ready = await self.device.async_wait_for_session(timeout=20)
+        if not ready:
+            log.error("Session not ready in 20s")
+            await self._close_session(grace=False)
+            return False
+
+        self.device.controller.start()
+        await asyncio.sleep(0.5)
+        log.info("Session ready")
+        self._watch_stream()
+        self._start_idle_watcher()
+        return True
+
+    # ---------- Stale session detection ----------
+
+    def _watch_stream(self) -> None:
+        """Record when the current session last received a stream packet.
+
+        pyremoteplay keeps reporting a session as ready even after the PS5 has
+        stopped sending to it, and it stores no receive timestamps. Wrap the
+        stream protocol's datagram callback once per session so silence can be
+        measured. If the stream cannot be watched, staleness is not judged.
+        """
+        session = self.device.session
+        if session is None or session is self._watched_session:
+            return
+        stream = getattr(session, "stream", None)
+        proto = getattr(stream, "_protocol", None) if stream is not None else None
+        original = getattr(proto, "datagram_received", None)
+        if not callable(original):
+            return
+
+        def datagram_received(data, addr, _orig=original, _session=session):
+            if self._watched_session is _session:
+                self._last_stream_rx = time.monotonic()
+            return _orig(data, addr)
+
+        try:
+            proto.datagram_received = datagram_received
+        except Exception as exc:
+            log.debug("stream watch not attached: %s", exc)
+            return
+        self._watched_session = session
+        self._last_stream_rx = time.monotonic()
+
+    def session_stale_reason(self) -> Optional[str]:
+        """Why the current session is dead, or None if it looks alive."""
+        session = self.device.session
+        if session is None:
+            return None
+        if getattr(session, "is_stopped", False):
+            return "session stopped"
+        reason = getattr(session, "disconnect_reason", "")
+        if reason:
+            return f"host disconnected ({reason})"
+        if not self.session_ready():
+            return None
+        self._watch_stream()
+        if SESSION_STALE_S <= 0 or self._watched_session is not session:
+            return None
+        silent = time.monotonic() - self._last_stream_rx
+        if silent > SESSION_STALE_S:
+            return f"no stream packets for {int(silent)}s"
+        return None
+
+    async def check_stale_session(self) -> bool:
+        """Recycle a session that looks ready but has gone silent.
+
+        Only acts on a session that already exists, only while the PS5 is on,
+        and never during a /disconnect pause. Returns True if it recycled.
+        """
+        if SESSION_STALE_S <= 0:
+            return False
+        if self.device.session is None:
+            return False
+        if asyncio.get_event_loop().time() < self._pause_until:
+            return False
+        if self._lock.locked():
+            return False
+        async with self._lock:
+            if self.device.session is None:
+                return False
+            if asyncio.get_event_loop().time() < self._pause_until:
+                return False
+            reason = self.session_stale_reason()
+            if not reason:
+                return False
+            await self.refresh_status_async()
+            if not self.is_on:
+                # Rest mode: just drop it. Never reconnect to a PS5 that is off.
+                log.info("PS5 in rest mode — closing Remote Play session (%s)", reason)
                 await self._close_session(grace=False)
                 return False
-
-            self.device.controller.start()
-            await asyncio.sleep(0.5)
-            log.info("Session ready")
-            self._start_idle_watcher()
+            now = time.monotonic()
+            if self._last_auto_recycle and (now - self._last_auto_recycle) < SESSION_RECYCLE_COOLDOWN_S:
+                return False
+            self._last_auto_recycle = now
+            log.warning("Remote Play session is stale (%s) while PS5 is on; reconnecting", reason)
+            await self._close_session()
+            ok = await self._start_session_locked()
+            if not ok:
+                log.warning("Could not restore Remote Play session after stale detection")
             return True
 
     def _start_idle_watcher(self) -> None:
@@ -508,6 +623,9 @@ class PS5Controller:
             await self.disconnect()
 
     async def button(self, name: str, action: str = "tap") -> bool:
+        # A silently stale session still reports ready, so the press would be
+        # accepted and lost. Recycle it first so this press reaches the PS5.
+        await self.check_stale_session()
         if not await self.ensure_session():
             return False
         if not self.session_ready():
@@ -941,6 +1059,7 @@ async def keepalive_loop(controller: "PS5Controller") -> None:
                 # so HDMI DualSense play still updates the widget.
                 await controller.refresh_media_info()
                 await controller.ensure_cover()
+                await controller.check_stale_session()
             else:
                 # PS5 went to rest — drop the session if any
                 if controller.has_session and not paused:
